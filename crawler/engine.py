@@ -6,6 +6,7 @@ from crawler.parser import get_links
 from urllib.parse import urlparse
 from crawler.database import DatabaseManager
 from bs4 import BeautifulSoup
+import urllib.robotparser
 
 class CrawlerEngine:
     # Added max_pages and max_depth with safe default values
@@ -85,7 +86,11 @@ class CrawlerEngine:
             if self.pages_crawled >= self.max_pages:
                 self.queue.task_done()
                 continue
-                
+            # --- NEW: Respect robots.txt ---
+            if not self.rp.can_fetch("*", current_url):
+                print(f"[Worker {worker_id}] ⚠️ Blocked by robots.txt: {current_url}")
+                self.queue.task_done()
+                continue
             print(f"[Worker {worker_id}] Crawling [Depth {current_depth}]: {current_url}")
             
             status, html, response_time_ms = await self.fetch(session, current_url)
@@ -164,22 +169,33 @@ class CrawlerEngine:
         await self.db.connect()
         await self.db.init_db()
         
-        # Queue now holds a tuple: (url, current_depth)
-        await self.queue.put((self.start_url, 0))
-        self.visited.add(self.start_url)
+        # Initialize the robot parser
+        self.rp = urllib.robotparser.RobotFileParser()
+        robots_url = f"{self.start_url.rstrip('/')}/robots.txt"
+        self.rp.set_url(robots_url)
         
         try:
-            # Force IPv4 to prevent Windows DNS hanging
             connector = aiohttp.TCPConnector(family=socket.AF_INET, ssl=False)
-            
             async with aiohttp.ClientSession(connector=connector) as session:
-                # Spawn 5 concurrent worker tasks (matches your semaphore limit)
-                workers = [asyncio.create_task(self.worker(session, i)) for i in range(5)]
                 
-                # Wait until the queue is completely empty and all tasks are marked as done
+                # --- NEW: Fetch and parse robots.txt asynchronously ---
+                print(f"[*] Checking robots.txt policies at {robots_url}...")
+                status, html, _ = await self.fetch(session, robots_url)
+                if status == 200 and html:
+                    self.rp.parse(html.splitlines())
+                    print("[+] robots.txt parsed successfully.")
+                else:
+                    self.rp.parse(["User-agent: *", "Allow: /"]) # Default open policy
+                    print("[-] No robots.txt found. Proceeding with open crawl.")
+                # --------------------------------------------------------
+
+                # Queue now holds a tuple: (url, current_depth)
+                await self.queue.put((self.start_url, 0))
+                self.visited.add(self.start_url)
+                
+                workers = [asyncio.create_task(self.worker(session, i)) for i in range(5)]
                 await self.queue.join()
                 
-                # Cancel the infinite worker loops once the queue is empty
                 for w in workers:
                     w.cancel()
                     

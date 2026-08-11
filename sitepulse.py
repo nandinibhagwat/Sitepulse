@@ -2,7 +2,7 @@ import asyncio
 import argparse
 import sys
 import time
-from engine import CrawlerEngine # Assuming your crawler class is in engine.py
+from crawler.engine import CrawlerEngine # Assuming your crawler class is in engine.py
 from report import generate_report
 
 async def main():
