@@ -1,2 +1,0 @@
-URL,Status Code,Speed (ms),Page Title,Meta Description,H1 Present,Tracking Pixels,Readiness,Issues to Fix
-https://jarbug.com/,0,0,Missing Title,Missing,0,,Needs Attention,Bad Status: 0 | High Latency/Timeout: 0ms | Missing <title> | Missing <h1> | Missing <meta> description | Missing Tracking Pixels

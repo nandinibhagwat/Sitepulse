@@ -23,10 +23,6 @@ class DatabaseManager:
         print("[+] Connected to MySQL Database.")
 
     async def init_db(self):
-        # Drop the old table to avoid schema conflicts with the new string data
-        drop_query = "DROP TABLE IF EXISTS crawl_results"
-        
-        # Create the updated table
         create_query = """
         CREATE TABLE IF NOT EXISTS crawl_results (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -42,7 +38,6 @@ class DatabaseManager:
         """
         async with self.pool.acquire() as conn:
             async with conn.cursor() as cursor:
-                await cursor.execute(drop_query)
                 await cursor.execute(create_query)
                 await conn.commit()
         print("[+] Database schema initialized (fresh table created).")
@@ -56,17 +51,18 @@ class DatabaseManager:
         async with self.pool.acquire() as conn:
             async with conn.cursor() as cursor:
                 query = """
-                    INSERT INTO crawl_results (url, status_code, response_time_ms, page_title, h1_present, meta_desc, crawled_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) AS new_data
+                    INSERT INTO crawl_results (url, status_code, response_time_ms, page_title, h1_present, meta_desc, has_analytics, crawled_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s) AS new_data
                     ON DUPLICATE KEY UPDATE 
                         status_code = new_data.status_code,
                         response_time_ms = new_data.response_time_ms,
                         page_title = new_data.page_title,
                         h1_present = new_data.h1_present,
                         meta_desc = new_data.meta_desc,
+                        has_analytics = new_data.has_analytics,
                         crawled_at = new_data.crawled_at;
                 """
-                await cursor.execute(query, (url, status_code, response_time_ms, page_title, h1_present, meta_desc, datetime.datetime.now()))
+                await cursor.execute(query, (url, status_code, response_time_ms, page_title, h1_present, meta_desc, has_analytics, datetime.datetime.now()))
                 await conn.commit()
 
     async def close(self):

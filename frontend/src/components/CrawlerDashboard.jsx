@@ -1,150 +1,126 @@
 import { useState } from 'react';
 
-const CrawlerDashboard = () => {
+const API = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function request(path, options) {
+    const token = localStorage.getItem('sitepulse_token');
+    const headers = { ...(options?.headers || {}) };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${API}${path}`, { ...options, headers });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error?.message || 'Request failed');
+    return payload;
+}
+
+const columns = [
+    ['url', 'URL'], ['status_code', 'Status'], ['response_time_ms', 'Speed (ms)'],
+    ['page_title', 'Title'], ['meta_desc', 'Description'], ['h1_present', 'H1'], ['has_analytics', 'Analytics'],
+];
+
+export default function CrawlerDashboard() {
     const [url, setUrl] = useState('');
     const [status, setStatus] = useState('');
-    const [log, setLog] = useState('');
-    const [auditData, setAuditData] = useState([]); 
+    const [crawl, setCrawl] = useState(null);
+    const [auditData, setAuditData] = useState([]);
     const [isLoading, setIsLoading] = useState(false);
+    const [token, setToken] = useState(() => localStorage.getItem('sitepulse_token') || '');
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [authMode, setAuthMode] = useState('login');
 
-    const handleCrawl = async (e) => {
-        e.preventDefault();
-        setIsLoading(true);
-        setStatus('🚀 Initializing Engine... this might take a moment.');
-        setLog('');
-        setAuditData([]); 
-
+    const authenticate = async (event) => {
+        event.preventDefault();
         try {
-            const response = await fetch('http://localhost:5000/api/crawl', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url }),
+            const response = await request(`/api/v1/auth/${authMode}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email, password }),
             });
+            localStorage.setItem('sitepulse_token', response.data.token);
+            setToken(response.data.token);
+            setStatus(`Signed in as ${response.data.user.email}`);
+        } catch (error) { setStatus(`Authentication error: ${error.message}`); }
+    };
 
-            const data = await response.json();
-
-            if (response.ok) {
-                setStatus(`✅ ${data.message}`);
-                setLog(data.log); 
-                
-                if (data.data && data.data.length > 0) {
-                    setAuditData(data.data); 
-                }
+    const handleCrawl = async (event) => {
+        event.preventDefault();
+        setIsLoading(true);
+        setStatus('Submitting crawl…');
+        setAuditData([]);
+        setCrawl(null);
+        try {
+            const submitted = await request('/api/v1/crawls', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url, maxPages: 50, maxDepth: 3 }),
+            });
+            const crawlPath = submitted.links.self;
+            let current;
+            do {
+                current = await request(crawlPath);
+                setCrawl(current.data);
+                setStatus(`Crawl ${current.data.status}${current.data.pages_completed ? ` · ${current.data.pages_completed} pages` : ''}`);
+                if (!['completed', 'failed', 'cancelled'].includes(current.data.status)) await sleep(1500);
+            } while (!['completed', 'failed', 'cancelled'].includes(current.data.status));
+            if (current.data.status === 'completed') {
+                const pages = await request(`${submitted.links.pages}?limit=100`);
+                setAuditData(pages.data);
+                setStatus(`Completed · ${pages.meta.count} pages audited`);
             } else {
-                setStatus(`❌ ${data.error}`);
-                setLog(data.details || 'Check backend logs for details.'); 
+                setStatus(`Crawl ${current.data.status}: ${current.data.error || 'No additional details'}`);
             }
         } catch (error) {
-            setStatus('❌ Network Error: Is the Node server running?');
+            setStatus(`Error: ${error.message}`);
         } finally {
             setIsLoading(false);
         }
     };
 
-    // --- NEW: Function to generate and download a CSV file ---
-    const downloadCSV = () => {
-        if (auditData.length === 0) return;
-        
-        const headers = Object.keys(auditData[0]).join(',');
-        const rows = auditData.map(row => 
-            Object.values(row).map(val => `"${val}"`).join(',')
-        ).join('\n');
-        
-        const csvContent = `${headers}\n${rows}`;
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement('a');
-        
-        link.href = URL.createObjectURL(blob);
-        link.download = `SitePulse_Audit_${new Date().getTime()}.csv`;
-        link.click();
+    const cancelCrawl = async () => {
+        if (!crawl?.id) return;
+        try {
+            await request(`/api/v1/crawls/${crawl.id}/cancel`, { method: 'POST' });
+            setStatus('Cancellation requested');
+        } catch (error) { setStatus(`Error: ${error.message}`); }
     };
 
-    // --- NEW: Helper function to color-code table cells ---
-    const formatCell = (val) => {
-        const text = String(val).toLowerCase();
-        if (text === 'missing' || text === 'false' || text === 'error') {
-            return <span style={{ backgroundColor: '#ffeeba', color: '#dc3545', padding: '4px 8px', borderRadius: '4px', fontWeight: 'bold' }}>{val}</span>;
-        }
-        if (text === 'found' || text === 'true' || text === 'ok') {
-            return <span style={{ backgroundColor: '#d4edda', color: '#28a745', padding: '4px 8px', borderRadius: '4px', fontWeight: 'bold' }}>{val}</span>;
-        }
-        return val;
+    const downloadCSV = () => {
+        fetch(`${API}/api/v1/crawls/${crawl?.id}/export.csv`, { headers: { Authorization: `Bearer ${token}` } })
+            .then((response) => { if (!response.ok) throw new Error('Could not download crawl export'); return response.blob(); })
+            .then((blob) => {
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = `sitepulse-${crawl?.id || 'audit'}.csv`;
+                link.click();
+                URL.revokeObjectURL(link.href);
+            }).catch((error) => setStatus(error.message));
     };
 
     return (
-        <div style={{ padding: '2rem', maxWidth: '1000px', margin: '0 auto', fontFamily: 'sans-serif' }}>
-            <h2>SitePulse SEO/PPC Auditor</h2>
-            
+        <main style={{ padding: '2rem', maxWidth: '1100px', margin: '0 auto', fontFamily: 'sans-serif' }}>
+            <h1>SitePulse website audit</h1>
+            {!token ? <form onSubmit={authenticate} style={{ display: 'grid', gap: '10px', maxWidth: '420px' }}>
+                <h2>{authMode === 'login' ? 'Sign in' : 'Create account'}</h2>
+                <input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" required />
+                <input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password (12+ characters)" minLength={12} required />
+                <button type="submit">{authMode === 'login' ? 'Sign in' : 'Register'}</button>
+                <button type="button" onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}>{authMode === 'login' ? 'Create an account' : 'I already have an account'}</button>
+            </form> : <>
+            <button type="button" onClick={() => { localStorage.removeItem('sitepulse_token'); setToken(''); setCrawl(null); setAuditData([]); }}>Sign out</button>
             <form onSubmit={handleCrawl} style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
-                <input 
-                    type="url" 
-                    placeholder="Enter URL to audit (e.g., https://books.toscrape.com)" 
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    style={{ flex: 1, padding: '10px', fontSize: '16px', borderRadius: '4px', border: '1px solid #ccc' }}
-                    required
-                />
-                <button 
-                    type="submit" 
-                    disabled={isLoading}
-                    style={{ padding: '10px 20px', fontSize: '16px', cursor: isLoading ? 'not-allowed' : 'pointer', backgroundColor: '#007bff', color: 'white', border: 'none', borderRadius: '4px' }}
-                >
-                    {isLoading ? 'Scanning...' : 'Audit Site'}
-                </button>
+                <input type="url" placeholder="https://example.com" value={url} onChange={(event) => setUrl(event.target.value)} required style={{ flex: 1, padding: '10px', fontSize: '16px' }} />
+                <button type="submit" disabled={isLoading}>{isLoading ? 'Auditing…' : 'Start audit'}</button>
+                {isLoading && crawl && !['completed', 'failed', 'cancelled'].includes(crawl.status) && <button type="button" onClick={cancelCrawl}>Cancel</button>}
             </form>
-
-            {status && (
-                <div style={{ padding: '15px', backgroundColor: '#f8f9fa', borderRadius: '5px', marginBottom: '20px', borderLeft: '4px solid #007bff' }}>
-                    <strong>Status:</strong> {status}
-                </div>
-            )}
-
-            {/* --- UPDATED: Data Table with Export Button and Badges --- */}
-            {auditData.length > 0 && (
-                <div style={{ marginTop: '20px', overflowX: 'auto' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                        <h3 style={{ margin: 0 }}>Audit Results</h3>
-                        <button 
-                            onClick={downloadCSV}
-                            style={{ padding: '8px 15px', backgroundColor: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
-                        >
-                            ⬇ Download CSV Report
-                        </button>
-                    </div>
-                    
-                    <table style={{ width: '100%', borderCollapse: 'collapse', boxShadow: '0 0 10px rgba(0,0,0,0.1)' }}>
-                        <thead>
-                            <tr style={{ backgroundColor: '#007bff', color: 'white', textAlign: 'left' }}>
-                                {Object.keys(auditData[0]).map((key) => (
-                                    <th key={key} style={{ padding: '12px', border: '1px solid #dee2e6' }}>{key}</th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {auditData.map((row, index) => (
-                                <tr key={index} style={{ backgroundColor: index % 2 === 0 ? '#ffffff' : '#f8f9fa' }}>
-                                    {Object.values(row).map((val, i) => (
-                                        <td key={i} style={{ padding: '12px', border: '1px solid #dee2e6' }}>
-                                            {formatCell(val)}
-                                        </td>
-                                    ))}
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-
-            {log && (
-                <div style={{ marginTop: '30px' }}>
-                    <h3>Raw Engine Output:</h3>
-                    <pre style={{ backgroundColor: '#1e1e1e', color: '#00ff00', padding: '15px', borderRadius: '5px', overflowX: 'auto', whiteSpace: 'pre-wrap', fontSize: '13px' }}>
-                        {log}
-                    </pre>
-                </div>
-            )}
-        </div>
+            {status && <p role="status">{status}</p>}
+            {crawl && <p>Job {crawl.id} · {crawl.normalized_host} · {crawl.pages_completed}/{crawl.max_pages} pages</p>}
+            {auditData.length > 0 && <section style={{ overflowX: 'auto' }}>
+                <button onClick={downloadCSV}>Download CSV</button>
+                <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '12px' }}>
+                    <thead><tr>{columns.map(([, label]) => <th key={label} style={{ textAlign: 'left', padding: '10px', borderBottom: '2px solid #ccc' }}>{label}</th>)}</tr></thead>
+                    <tbody>{auditData.map((row) => <tr key={row.url}>{columns.map(([key]) => <td key={key} style={{ padding: '10px', borderBottom: '1px solid #ddd' }}>{String(row[key] ?? '')}</td>)}</tr>)}</tbody>
+                </table>
+            </section>}
+            </>}
+        </main>
     );
-};
-
-export default CrawlerDashboard;
+}

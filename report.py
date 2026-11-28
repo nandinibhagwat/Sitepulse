@@ -3,13 +3,14 @@ import aiomysql
 import sys
 import csv
 import datetime
+import os
 
 async def generate_report():
     db_config = {
-        'host': 'localhost',
-        'user': 'root',
-        'password': 'Me@448262',
-        'db': 'sitepulse_db'
+        'host': os.getenv('SITEPULSE_DB_HOST', 'localhost'),
+        'user': os.getenv('SITEPULSE_DB_USER', 'root'),
+        'password': os.getenv('SITEPULSE_DB_PASSWORD', ''),
+        'db': os.getenv('SITEPULSE_DB_NAME', 'sitepulse_db')
     }
     
     print("\n========================================")

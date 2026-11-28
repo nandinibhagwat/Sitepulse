@@ -1,1 +1,23 @@
-__pycache__/ 
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Old nested duplicate checkout (root is canonical)
+/SitePulse/
+
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+frontend/dist/
+
+# Generated crawl reports
+ppc_audit_*.csv
+
+# Local tooling
+.pytest_cache/
+.coverage

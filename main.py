@@ -1,20 +1,16 @@
-import asyncio
-from crawler.engine import CrawlerEngine
+"""Run a SitePulse crawl from the command line."""
 
-async def main():
-    # Initialize the engine with your database credentials
-    crawler = CrawlerEngine(
-            start_url="https://books.toscrape.com",  # A safe, multi-page test site
-            db_host="localhost",
-            db_user="root",
-            db_password="Me@448262",             # Keep your password here
-            db_name="sitepulse_db",
-            max_pages=50,                            # Increased from 25
-            max_depth=3                              # Increased from 2
-        )
-    
-    print("[*] Starting SitePulse Concurrent Crawler...")
-    await crawler.run()
+import asyncio
+import os
+import sys
+
+from sitepulse import main
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nCrawl interrupted.")

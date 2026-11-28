@@ -1,6 +1,7 @@
 import asyncio
 import argparse
 import sys
+import os
 from crawler.engine import CrawlerEngine
 
 async def main():
@@ -29,10 +30,12 @@ async def main():
     print(f"[*] Config: Max Pages = {max_pages} | Max Depth = {max_depth}\n")
     
     # 3. Database credentials
-    db_host = 'localhost'
-    db_user = 'root'
-    db_password = 'Me@448262'
-    db_name = 'sitepulse_db'
+    db_host = os.getenv('SITEPULSE_DB_HOST', 'localhost')
+    db_user = os.getenv('SITEPULSE_DB_USER', 'root')
+    db_password = os.getenv('SITEPULSE_DB_PASSWORD', '')
+    db_name = os.getenv('SITEPULSE_DB_NAME', 'sitepulse_db')
+    if not db_password:
+        parser.error('Set SITEPULSE_DB_PASSWORD before starting a crawl.')
     
     # 4. Initialize the engine with CLI variables
     engine = CrawlerEngine(

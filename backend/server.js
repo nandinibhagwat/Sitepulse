@@ -1,83 +1,200 @@
-
+require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const { spawn } = require('child_process');
-const path = require('path');
-const fs = require('fs');
-const csv = require('csv-parser');
-const mongoose = require('mongoose');
-const Audit = require('./models/Audit'); // Ensure this file exists in backend/models/Audit.js
+const dns = require('dns').promises;
+const net = require('net');
+const { randomUUID } = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
+const crypto = require('crypto');
+const pool = require('./db');
+const { crawlQueue, connection } = require('./queue');
+const { validateRequest, isPublicAddress } = require('./validation');
+const { signToken, hashPassword, verifyPassword, requireAuth } = require('./auth');
 
 const app = express();
-const PORT = process.env.PORT || 5000;
-
+const PORT = Number(process.env.PORT || 5000);
+const requestContext = new AsyncLocalStorage();
+const metrics = { requests: 0, errors: 0, durationMs: 0, crawlsSubmitted: 0 };
+const loginAttempts = new Map();
 app.use(cors());
-app.use(express.json());
-
-
-const getLatestCSV = (dirPath) => {
-    try {
-        const files = fs.readdirSync(dirPath);
-        const csvFiles = files.filter(f => f.startsWith('ppc_audit_') && f.endsWith('.csv'));
-        if (csvFiles.length === 0) return null;
-        csvFiles.sort((a, b) => fs.statSync(path.join(dirPath, b)).mtime.getTime() - fs.statSync(path.join(dirPath, a)).mtime.getTime());
-        return path.join(dirPath, csvFiles[0]);
-    } catch (err) {
-        return null;
-    }
-};
-
-app.post('/api/crawl', (req, res) => {
-    const { url } = req.body;
-    if (!url) return res.status(400).json({ error: 'URL is required' });
-
-    console.log(`[*] Initiating crawl for: ${url}`);
-    const sitePulseRoot = path.join(__dirname, '..');
-    const scriptPath = path.join(sitePulseRoot, 'sitepulse.py');
-
-    const pythonProcess = spawn('python', [scriptPath, url], {
-        cwd: sitePulseRoot,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
-    });
-
-    let output = '';
-    let errorOutput = '';
-
-    pythonProcess.stdout.on('data', (data) => output += data.toString());
-    pythonProcess.stderr.on('data', (data) => errorOutput += data.toString());
-
-    pythonProcess.on('close', async (code) => {
-        if (code === 0) {
-            const latestCsv = getLatestCSV(sitePulseRoot);
-            if (!latestCsv) {
-                return res.status(200).json({ message: 'Crawl completed, but no CSV was found.', log: output, data: [] });
-            }
-
-            const results = [];
-            fs.createReadStream(latestCsv)
-                .pipe(csv())
-                .on('data', (data) => results.push(data))
-                .on('end', async () => {
-                    try {
-                        // Save audit results to MongoDB Atlas
-                        const newAudit = new Audit({ url, results });
-                        await newAudit.save();
-                        console.log('[+] Audit successfully saved to MongoDB Atlas');
-
-                        res.status(200).json({ 
-                            message: 'Crawl completed and saved to database', 
-                            log: output,
-                            data: results 
-                        });
-                    } catch (dbError) {
-                        console.error('[-] Error saving to database:', dbError);
-                        res.status(500).json({ error: 'Failed to save to database', details: dbError.message });
-                    }
-                });
-        } else {
-            res.status(500).json({ error: 'Crawl failed', details: errorOutput });
-        }
+app.use(express.json({ limit: '16kb' }));
+app.use((req, res, next) => {
+    const requestId = req.get('x-request-id') || crypto.randomUUID();
+    const traceId = req.get('traceparent')?.split('-')[1] || crypto.randomBytes(16).toString('hex');
+    const started = Date.now();
+    res.setHeader('x-request-id', requestId);
+    requestContext.run({ requestId, traceId }, () => {
+        res.on('finish', () => {
+            metrics.requests += 1;
+            metrics.durationMs += Date.now() - started;
+            if (res.statusCode >= 500) metrics.errors += 1;
+            console.log(JSON.stringify({ level: res.statusCode >= 500 ? 'error' : 'info', event: 'http_request', requestId, traceId, method: req.method, route: req.route?.path || req.path, status: res.statusCode, durationMs: Date.now() - started }));
+        });
+        next();
     });
 });
 
-app.listen(PORT, () => console.log(`[+] Backend server running on http://localhost:${PORT}`));
+async function ensurePublicHost(host) {
+    const addresses = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true, verbatim: true });
+    if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) throw new Error('URL host must resolve only to public IP addresses');
+}
+
+const error = (res, status, code, message) => res.status(status).json({ error: { code, message } });
+app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
+app.get('/metrics', async (_req, res, next) => {
+    try {
+        const [queueCounts, active] = await Promise.all([
+            crawlQueue.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+            pool.query("SELECT count(*)::int AS count FROM crawls WHERE status='running'"),
+        ]);
+        res.type('text/plain').send(`# TYPE sitepulse_http_requests_total counter\nsitepulse_http_requests_total ${metrics.requests}\n# TYPE sitepulse_http_errors_total counter\nsitepulse_http_errors_total ${metrics.errors}\n# TYPE sitepulse_http_request_duration_ms_sum counter\nsitepulse_http_request_duration_ms_sum ${metrics.durationMs}\n# TYPE sitepulse_crawls_submitted_total counter\nsitepulse_crawls_submitted_total ${metrics.crawlsSubmitted}\n# TYPE sitepulse_crawls_running gauge\nsitepulse_crawls_running ${active.rows[0].count}\n# TYPE sitepulse_queue_waiting gauge\nsitepulse_queue_waiting ${queueCounts.waiting || 0}\n# TYPE sitepulse_queue_active gauge\nsitepulse_queue_active ${queueCounts.active || 0}\n# TYPE sitepulse_queue_delayed gauge\nsitepulse_queue_delayed ${queueCounts.delayed || 0}\n# TYPE sitepulse_queue_failed gauge\nsitepulse_queue_failed ${queueCounts.failed || 0}\n`);
+    } catch (err) { next(err); }
+});
+
+app.post('/api/v1/auth/register', async (req, res, next) => {
+    try {
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const password = String(req.body.password || '');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return error(res, 400, 'INVALID_EMAIL', 'Provide a valid email address');
+        if (password.length < 12 || password.length > 256) return error(res, 400, 'WEAK_PASSWORD', 'Password must be between 12 and 256 characters');
+        const result = await pool.query('INSERT INTO users (email,password_hash) VALUES ($1,$2) RETURNING id,email,created_at', [email, hashPassword(password)]);
+        const user = result.rows[0];
+        res.status(201).json({ data: { user, token: signToken(user), expiresIn: 3600 } });
+    } catch (err) {
+        if (err.code === '23505') return error(res, 409, 'EMAIL_EXISTS', 'An account with this email already exists');
+        next(err);
+    }
+});
+
+app.post('/api/v1/auth/login', async (req, res, next) => {
+    try {
+        const ip = req.ip;
+        const previous = loginAttempts.get(ip) || { count: 0, since: Date.now() };
+        if (Date.now() - previous.since > 15 * 60 * 1000) { previous.count = 0; previous.since = Date.now(); }
+        if (previous.count >= 10) return error(res, 429, 'LOGIN_RATE_LIMIT', 'Too many login attempts; try again later');
+        previous.count += 1;
+        loginAttempts.set(ip, previous);
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const { rows } = await pool.query('SELECT id,email,password_hash FROM users WHERE email=$1', [email]);
+        if (!rows.length || !verifyPassword(String(req.body.password || ''), rows[0].password_hash)) return error(res, 401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
+        loginAttempts.delete(ip);
+        const user = { id: rows[0].id, email: rows[0].email };
+        res.json({ data: { user, token: signToken(user), expiresIn: 3600 } });
+    } catch (err) { next(err); }
+});
+
+app.use('/api/v1', (req, res, next) => req.path.startsWith('/auth/') ? next() : requireAuth(req, res, next));
+app.get('/health/ready', async (_req, res) => {
+    try {
+        await pool.query('SELECT 1');
+        const redis = await connection.ping();
+        res.json({ status: 'ready', database: 'connected', queue: redis });
+    } catch { res.status(503).json({ status: 'unavailable', database: 'unknown', queue: 'unknown' }); }
+});
+
+app.post('/api/v1/crawls', async (req, res, next) => {
+    try {
+        const validated = validateRequest(req.body);
+        if (validated.error) return error(res, 400, 'INVALID_REQUEST', validated.error);
+        try { await ensurePublicHost(new URL(validated.value.url).hostname); }
+        catch (err) { return error(res, 400, 'UNSAFE_DESTINATION', err.message); }
+        const { url, normalizedHost, maxPages, maxDepth } = validated.value;
+        const quota = await pool.query(`SELECT u.daily_crawl_limit,u.max_concurrent_crawls,u.max_pages_per_crawl,u.max_depth,
+            (SELECT count(*)::int FROM crawls c WHERE c.user_id=u.id AND c.created_at >= date_trunc('day',now())) AS today_count,
+            (SELECT count(*)::int FROM crawls c WHERE c.user_id=u.id AND c.status IN ('queued','running')) AS active_count
+            FROM users u WHERE u.id=$1`, [req.user.sub]);
+        if (!quota.rows.length) return error(res, 401, 'UNAUTHENTICATED', 'Account no longer exists');
+        const limits = quota.rows[0];
+        if (limits.today_count >= limits.daily_crawl_limit) return error(res, 429, 'DAILY_QUOTA', 'Daily crawl quota exceeded');
+        if (limits.active_count >= limits.max_concurrent_crawls) return error(res, 429, 'CONCURRENCY_LIMIT', 'Too many active crawls');
+        if (maxPages > limits.max_pages_per_crawl || maxDepth > limits.max_depth) return error(res, 400, 'PLAN_LIMIT', 'Requested crawl exceeds account limits');
+        const id = randomUUID();
+        const result = await pool.query(`INSERT INTO crawls (id,user_id,url,normalized_host,status,max_pages,max_depth)
+            VALUES ($1,$2,$3,$4,'queued',$5,$6) RETURNING *`, [id, req.user.sub, url, normalizedHost, maxPages, maxDepth]);
+        try { await crawlQueue.add('crawl', { crawlId: id, url, maxPages, maxDepth }, { jobId: id, attempts: 3, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 500 }); }
+        catch (queueError) {
+            await pool.query("UPDATE crawls SET status='failed', error=$2, completed_at=now() WHERE id=$1", [id, 'Queue unavailable: ' + queueError.message]);
+            throw queueError;
+        }
+        const crawl = result.rows[0];
+        metrics.crawlsSubmitted += 1;
+        return res.status(202).location(`/api/v1/crawls/${id}`).json({ data: crawl, links: { self: `/api/v1/crawls/${id}`, pages: `/api/v1/crawls/${id}/pages` } });
+    } catch (err) { next(err); }
+});
+
+app.get('/api/v1/crawls', async (req, res, next) => {
+    try {
+        const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+        const { rows } = await pool.query('SELECT * FROM crawls WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2', [req.user.sub, limit]);
+        res.json({ data: rows, meta: { limit, count: rows.length } });
+    } catch (err) { next(err); }
+});
+
+app.get('/api/v1/crawls/:id', async (req, res, next) => {
+    try {
+        const { rows } = await pool.query('SELECT * FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]);
+        if (!rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
+        res.json({ data: rows[0], links: { self: `/api/v1/crawls/${req.params.id}`, pages: `/api/v1/crawls/${req.params.id}/pages` } });
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+app.get('/api/v1/crawls/:id/pages', async (req, res, next) => {
+    try {
+        const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0);
+        const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+        const [crawl, pages, total] = await Promise.all([
+            pool.query('SELECT status FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]),
+            pool.query('SELECT url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics FROM crawl_pages WHERE crawl_id=$1 AND EXISTS (SELECT 1 FROM crawls WHERE id=$1 AND user_id=$4) ORDER BY id LIMIT $2 OFFSET $3', [req.params.id, limit, offset, req.user.sub]),
+            pool.query('SELECT count(*)::int AS count FROM crawl_pages WHERE crawl_id=$1 AND EXISTS (SELECT 1 FROM crawls WHERE id=$1 AND user_id=$2)', [req.params.id, req.user.sub]),
+        ]);
+        if (!crawl.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
+        res.json({ data: pages.rows, meta: { offset, limit, count: total.rows[0].count, status: crawl.rows[0].status } });
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+app.get('/api/v1/crawls/:id/export.csv', async (req, res, next) => {
+    try {
+        const crawl = await pool.query('SELECT id,status FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]);
+        if (!crawl.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="sitepulse-${req.params.id}.csv"`);
+        const columns = ['url','status_code','response_time_ms','page_title','meta_desc','h1_present','has_analytics'];
+        const csvCell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+        res.write(columns.map(csvCell).join(',') + '\r\n');
+        let offset = 0;
+        const batchSize = 500;
+        while (true) {
+            const { rows } = await pool.query(`SELECT ${columns.join(',')} FROM crawl_pages WHERE crawl_id=$1 ORDER BY id LIMIT $2 OFFSET $3`, [req.params.id, batchSize, offset]);
+            if (!rows.length) break;
+            for (const row of rows) res.write(columns.map((column) => csvCell(row[column])).join(',') + '\r\n');
+            offset += rows.length;
+            if (rows.length < batchSize) break;
+        }
+        res.end();
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+app.post('/api/v1/crawls/:id/cancel', async (req, res, next) => {
+    try {
+        const job = await crawlQueue.getJob(req.params.id);
+        const result = await pool.query(`UPDATE crawls SET status='cancelled',completed_at=now() WHERE id=$1 AND user_id=$2 AND status IN ('queued','running') RETURNING id,status,completed_at`, [req.params.id, req.user.sub]);
+        if (!result.rows.length) {
+            const existing = await pool.query('SELECT status FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]);
+            if (!existing.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
+            return error(res, 409, 'INVALID_STATE', `crawl is already ${existing.rows[0].status}`);
+        }
+        if (job) { if (!(await job.isActive())) await job.remove(); }
+        res.json({ data: result.rows[0] });
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+app.use((err, _req, res, _next) => { console.error(err); error(res, 500, 'INTERNAL_ERROR', 'An unexpected server error occurred'); });
+
+async function start() {
+    if ((process.env.JWT_SECRET || '').length < 32) throw new Error('JWT_SECRET must contain at least 32 characters');
+    await pool.query('SELECT 1');
+    await connection.ping();
+    app.listen(PORT, () => console.log(`SitePulse API listening on ${PORT}`));
+}
+if (require.main === module) start().catch((err) => { console.error('API startup failed:', err.message); process.exit(1); });
+module.exports = { app };
