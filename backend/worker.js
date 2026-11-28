@@ -11,11 +11,30 @@ const SCRIPT = path.join(ROOT, 'sitepulse.py');
 async function processCrawl(job) {
     const { crawlId, url, maxPages, maxDepth } = job.data;
     let child;
+    // Remove rows left by older crawler versions that could exceed maxPages
+    // because concurrent fetches each passed the same pre-fetch limit check.
+    await pool.query(`DELETE FROM crawl_pages WHERE id IN (
+        SELECT id FROM crawl_pages WHERE crawl_id=$1 ORDER BY id OFFSET $2
+    )`, [crawlId, maxPages]);
     const existingPages = await pool.query('SELECT count(*)::int AS count FROM crawl_pages WHERE crawl_id=$1', [crawlId]);
     let pagesCompleted = existingPages.rows[0].count;
     let cancelled = false;
     let stderr = '';
     let pageWrites = Promise.resolve();
+    const persistPage = async (page) => {
+        if (pagesCompleted >= maxPages) {
+            const existing = await pool.query('SELECT 1 FROM crawl_pages WHERE crawl_id=$1 AND url=$2', [crawlId, page.url]);
+            if (!existing.rowCount) return;
+        }
+        const result = await pool.query(`INSERT INTO crawl_pages (crawl_id,url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (crawl_id,url) DO UPDATE SET
+            status_code=EXCLUDED.status_code,response_time_ms=EXCLUDED.response_time_ms,page_title=EXCLUDED.page_title,
+            h1_present=EXCLUDED.h1_present,meta_desc=EXCLUDED.meta_desc,has_analytics=EXCLUDED.has_analytics
+            RETURNING (xmax=0) AS inserted`,
+        [crawlId, page.url, page.status_code, page.response_time_ms, page.page_title, page.h1_present, page.meta_desc, page.has_analytics]);
+        if (result.rows[0]?.inserted) pagesCompleted += 1;
+        await pool.query("UPDATE crawls SET pages_completed=$2,pages_discovered=$2 WHERE id=$1 AND status='running'", [crawlId, pagesCompleted]);
+    };
     const runPython = new Promise((resolve, reject) => {
         child = spawn(process.env.PYTHON_EXECUTABLE || (process.platform === 'win32' ? 'python' : 'python3'),
             [SCRIPT, url, '--pages', String(maxPages), '--depth', String(maxDepth), '--results-file', '-'], {
@@ -29,12 +48,7 @@ async function processCrawl(job) {
             for (const line of lines) {
                 if (!line.trim()) continue;
                 pageWrites = pageWrites.then(async () => {
-                    const page = JSON.parse(line);
-                    const inserted = await pool.query(`INSERT INTO crawl_pages (crawl_id,url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics)
-                        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (crawl_id,url) DO NOTHING RETURNING id`,
-                    [crawlId, page.url, page.status_code, page.response_time_ms, page.page_title, page.h1_present, page.meta_desc, page.has_analytics]);
-                    if (inserted.rowCount) pagesCompleted += 1;
-                    await pool.query("UPDATE crawls SET pages_completed=$2,pages_discovered=$2 WHERE id=$1 AND status='running'", [crawlId, pagesCompleted]);
+                    await persistPage(JSON.parse(line));
                 }).catch(reject);
             }
         });
@@ -45,12 +59,7 @@ async function processCrawl(job) {
                 if (pending.trim()) {
                     const finalLine = pending.trim();
                     pageWrites = pageWrites.then(async () => {
-                        const page = JSON.parse(finalLine);
-                        const inserted = await pool.query(`INSERT INTO crawl_pages (crawl_id,url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics)
-                            VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (crawl_id,url) DO NOTHING RETURNING id`,
-                        [crawlId, page.url, page.status_code, page.response_time_ms, page.page_title, page.h1_present, page.meta_desc, page.has_analytics]);
-                        if (inserted.rowCount) pagesCompleted += 1;
-                        await pool.query("UPDATE crawls SET pages_completed=$2,pages_discovered=$2 WHERE id=$1 AND status='running'", [crawlId, pagesCompleted]);
+                        await persistPage(JSON.parse(finalLine));
                     });
                 }
                 await pageWrites;
@@ -73,6 +82,8 @@ async function processCrawl(job) {
         if (!started.rows.length) return;
         await runPython;
         if (cancelled) return;
+        const failedPage = await pool.query('SELECT url FROM crawl_pages WHERE crawl_id=$1 AND status_code=0 LIMIT 1', [crawlId]);
+        if (failedPage.rows.length) throw new Error(`Crawler could not fetch the requested page: ${failedPage.rows[0].url}`);
         await pool.query("UPDATE crawls SET status='completed',completed_at=now() WHERE id=$1 AND status='running'", [crawlId]);
     } catch (err) {
         if (cancelled) return;

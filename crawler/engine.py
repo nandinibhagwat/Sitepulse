@@ -42,6 +42,9 @@ class CrawlerEngine:
         self.max_pages = max_pages
         self.max_depth = max_depth
         self.pages_crawled = 0
+        # Reserve slots before awaiting network I/O so concurrent workers cannot
+        # collectively crawl more pages than max_pages.
+        self.pages_started = 0
         self.results_file = results_file
         self.results_lock = asyncio.Lock()
         self.max_response_bytes = 2 * 1024 * 1024
@@ -117,18 +120,28 @@ class CrawlerEngine:
         except ValueError:
             return False
 
+    def reserve_page_slot(self) -> bool:
+        """Claim a crawl slot synchronously before network work begins."""
+        if self.pages_started >= self.max_pages:
+            return False
+        self.pages_started += 1
+        return True
+
     async def worker(self, session, worker_id):
         while True:
             # Wait for a URL from the queue
             current_url, current_depth = await self.queue.get()
             
             # Stop processing if we hit the limit, but mark task as done to drain the queue
-            if self.pages_crawled >= self.max_pages:
+            if self.pages_started >= self.max_pages:
                 self.queue.task_done()
                 continue
             # --- NEW: Respect robots.txt ---
             if not self.rp.can_fetch("*", current_url):
                 print(f"[Worker {worker_id}] ⚠️ Blocked by robots.txt: {current_url}")
+                self.queue.task_done()
+                continue
+            if not self.reserve_page_slot():
                 self.queue.task_done()
                 continue
             print(f"[Worker {worker_id}] Crawling [Depth {current_depth}]: {current_url}")

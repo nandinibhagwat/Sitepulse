@@ -76,6 +76,18 @@ class PublicResolverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CrawlerSafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_concurrent_workers_cannot_reserve_more_than_page_limit(self):
+        engine = make_engine()
+        engine.max_pages = 7
+
+        async def reserve_after_scheduling():
+            await asyncio.sleep(0)
+            return engine.reserve_page_slot()
+
+        reservations = await asyncio.gather(*(reserve_after_scheduling() for _ in range(50)))
+        self.assertEqual(sum(reservations), 7)
+        self.assertEqual(engine.pages_started, 7)
+
     async def test_stays_on_same_host_and_port_and_only_http(self):
         engine = make_engine()
         self.assertTrue(engine.is_valid_url('https://example.com/path'))
