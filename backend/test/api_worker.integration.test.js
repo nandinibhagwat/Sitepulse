@@ -39,6 +39,13 @@ test('authenticated API export/ownership/cancellation, retries, and retention wo
         assert.equal(loggedIn.status, 200);
         const token = (await loggedIn.json()).data.token;
 
+        const metricsResponse = await fetch(`${base}/metrics`);
+        assert.equal(metricsResponse.status, 200);
+        const metricsText = await metricsResponse.text();
+        assert.match(metricsText, /sitepulse_http_request_duration_seconds_bucket/);
+        assert.match(metricsText, /sitepulse_queue_jobs\{state="waiting"\}/);
+        assert.match(metricsText, /sitepulse_dependency_up\{dependency="postgres"\}/);
+
         const completedId = await createCrawlRow(userId, 'completed');
         await pool.query(`INSERT INTO crawl_pages(crawl_id,url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics)
             VALUES($1,'https://example.com/',200,120,'Example',true,'Description','Google')`, [completedId]);

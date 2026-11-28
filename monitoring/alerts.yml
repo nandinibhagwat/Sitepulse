@@ -1,0 +1,37 @@
+groups:
+  - name: sitepulse-availability
+    rules:
+      - alert: SitePulseApiScrapeMissing
+        expr: up{job="sitepulse-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: SitePulse API metrics endpoint is unavailable
+
+      - alert: SitePulseWorkerScrapeMissing
+        expr: up{job="sitepulse-worker"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: SitePulse worker metrics endpoint is unavailable
+
+      - alert: SitePulseHighApiErrorRate
+        expr: |
+          (sum(rate(sitepulse_http_requests_total{status_code=~"5.."}[5m]))
+          / clamp_min(sum(rate(sitepulse_http_requests_total[5m])), 0.001)) > 0.05
+          and sum(rate(sitepulse_http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of API requests are returning server errors
+
+      - alert: SitePulseQueueBacklog
+        expr: sitepulse_queue_jobs{state="waiting"} > 0 and on() sitepulse_queue_oldest_wait_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Crawl jobs are waiting in the queue for more than five minutes

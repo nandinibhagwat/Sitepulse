@@ -10,11 +10,11 @@ const pool = require('./db');
 const { crawlQueue, connection } = require('./queue');
 const { validateRequest, isPublicAddress } = require('./validation');
 const { signToken, hashPassword, verifyPassword, requireAuth } = require('./auth');
+const apiMetrics = require('./apiMetrics');
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
 const requestContext = new AsyncLocalStorage();
-const metrics = { requests: 0, errors: 0, durationMs: 0, crawlsSubmitted: 0 };
 const loginAttempts = new Map();
 app.use(cors());
 app.use(express.json({ limit: '16kb' }));
@@ -23,11 +23,22 @@ app.use((req, res, next) => {
     const traceId = req.get('traceparent')?.split('-')[1] || crypto.randomBytes(16).toString('hex');
     const started = Date.now();
     res.setHeader('x-request-id', requestId);
+    const trackRequest = req.path !== '/metrics';
+    if (trackRequest) apiMetrics.httpInFlight.inc();
     requestContext.run({ requestId, traceId }, () => {
+        let observed = false;
+        const finishMetrics = () => {
+            if (!trackRequest || observed) return;
+            observed = true;
+            const route = req.route?.path || 'unmatched';
+            const labels = { method: req.method, route, status_code: String(res.statusCode) };
+            apiMetrics.httpRequests.labels(labels.method, labels.route, labels.status_code).inc();
+            apiMetrics.httpDuration.labels(labels.method, labels.route, labels.status_code).observe((Date.now() - started) / 1000);
+            apiMetrics.httpInFlight.dec();
+        };
+        res.once('finish', finishMetrics);
+        res.once('close', finishMetrics);
         res.on('finish', () => {
-            metrics.requests += 1;
-            metrics.durationMs += Date.now() - started;
-            if (res.statusCode >= 500) metrics.errors += 1;
             console.log(JSON.stringify({ level: res.statusCode >= 500 ? 'error' : 'info', event: 'http_request', requestId, traceId, method: req.method, route: req.route?.path || req.path, status: res.statusCode, durationMs: Date.now() - started }));
         });
         next();
@@ -43,11 +54,24 @@ const error = (res, status, code, message) => res.status(status).json({ error: {
 app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
 app.get('/metrics', async (_req, res, next) => {
     try {
-        const [queueCounts, active] = await Promise.all([
+        const postgresState = pool.query("SELECT count(*)::int AS count FROM crawls WHERE status='running'")
+            .then((result) => { apiMetrics.dependencyUp.labels('postgres').set(1); return result; })
+            .catch((err) => { apiMetrics.dependencyUp.labels('postgres').set(0); throw err; });
+        const queueState = Promise.all([
             crawlQueue.getJobCounts('waiting', 'active', 'delayed', 'failed'),
-            pool.query("SELECT count(*)::int AS count FROM crawls WHERE status='running'"),
+            // BullMQ's waiting list is FIFO; its tail is the oldest queued job.
+            crawlQueue.getWaiting(-1, -1),
+        ]).then((result) => { apiMetrics.dependencyUp.labels('redis').set(1); return result; })
+            .catch((err) => { apiMetrics.dependencyUp.labels('redis').set(0); throw err; });
+        const [queueCounts, active, oldestWaiting] = await Promise.all([
+            queueState.then(([counts]) => counts),
+            postgresState,
+            queueState.then(([, waiting]) => waiting),
         ]);
-        res.type('text/plain').send(`# TYPE sitepulse_http_requests_total counter\nsitepulse_http_requests_total ${metrics.requests}\n# TYPE sitepulse_http_errors_total counter\nsitepulse_http_errors_total ${metrics.errors}\n# TYPE sitepulse_http_request_duration_ms_sum counter\nsitepulse_http_request_duration_ms_sum ${metrics.durationMs}\n# TYPE sitepulse_crawls_submitted_total counter\nsitepulse_crawls_submitted_total ${metrics.crawlsSubmitted}\n# TYPE sitepulse_crawls_running gauge\nsitepulse_crawls_running ${active.rows[0].count}\n# TYPE sitepulse_queue_waiting gauge\nsitepulse_queue_waiting ${queueCounts.waiting || 0}\n# TYPE sitepulse_queue_active gauge\nsitepulse_queue_active ${queueCounts.active || 0}\n# TYPE sitepulse_queue_delayed gauge\nsitepulse_queue_delayed ${queueCounts.delayed || 0}\n# TYPE sitepulse_queue_failed gauge\nsitepulse_queue_failed ${queueCounts.failed || 0}\n`);
+        for (const state of ['waiting', 'active', 'delayed', 'failed']) apiMetrics.queueJobs.labels(state).set(queueCounts[state] || 0);
+        apiMetrics.queueOldestWait.set(oldestWaiting.length ? Math.max(0, Date.now() - oldestWaiting[0].timestamp) / 1000 : 0);
+        apiMetrics.crawlsRunning.set(active.rows[0].count);
+        res.set('Content-Type', apiMetrics.registry.contentType).send(await apiMetrics.registry.metrics());
     } catch (err) { next(err); }
 });
 
@@ -87,9 +111,15 @@ app.use('/api/v1', (req, res, next) => req.path.startsWith('/auth/') ? next() : 
 app.get('/health/ready', async (_req, res) => {
     try {
         await pool.query('SELECT 1');
+        apiMetrics.dependencyUp.labels('postgres').set(1);
         const redis = await connection.ping();
+        apiMetrics.dependencyUp.labels('redis').set(redis === 'PONG' ? 1 : 0);
         res.json({ status: 'ready', database: 'connected', queue: redis });
-    } catch { res.status(503).json({ status: 'unavailable', database: 'unknown', queue: 'unknown' }); }
+    } catch {
+        apiMetrics.dependencyUp.labels('postgres').set(0);
+        apiMetrics.dependencyUp.labels('redis').set(0);
+        res.status(503).json({ status: 'unavailable', database: 'unknown', queue: 'unknown' });
+    }
 });
 
 app.post('/api/v1/crawls', async (req, res, next) => {
@@ -117,7 +147,7 @@ app.post('/api/v1/crawls', async (req, res, next) => {
             throw queueError;
         }
         const crawl = result.rows[0];
-        metrics.crawlsSubmitted += 1;
+        apiMetrics.crawlsSubmitted.inc();
         return res.status(202).location(`/api/v1/crawls/${id}`).json({ data: crawl, links: { self: `/api/v1/crawls/${id}`, pages: `/api/v1/crawls/${id}/pages` } });
     } catch (err) { next(err); }
 });

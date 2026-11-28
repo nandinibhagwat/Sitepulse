@@ -1,0 +1,116 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }, "id": 1,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "targets": [{ "expr": "sum(rate(sitepulse_http_requests_total[5m]))", "legendFormat": "requests/sec", "refId": "A" }],
+      "title": "API request rate", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percent", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }, "id": 2,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "100 * sum(rate(sitepulse_http_requests_total{status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(sitepulse_http_requests_total[5m])), 0.001)", "legendFormat": "5xx error rate", "refId": "A" }],
+      "title": "API 5xx error rate", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 }, "id": 3,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le) (rate(sitepulse_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95", "refId": "A" }],
+      "title": "API p95 request latency", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 }, "id": 4,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "targets": [{ "expr": "sitepulse_queue_jobs", "legendFormat": "{{state}}", "refId": "A" }],
+      "title": "Queue depth by state", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 }, "id": 5,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "sitepulse_queue_oldest_wait_seconds", "legendFormat": "oldest waiting job", "refId": "A" }],
+      "title": "Oldest queued job wait", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 }, "id": 6,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "targets": [{ "expr": "sum by (outcome) (rate(sitepulse_crawl_attempts_total[5m]))", "legendFormat": "{{outcome}}", "refId": "A" }],
+      "title": "Crawl attempt outcomes", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 }, "id": 7,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(sitepulse_crawl_attempt_duration_seconds_bucket[5m])))", "legendFormat": "{{outcome}} p95", "refId": "A" }],
+      "title": "Crawl attempt duration p95", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 }, "id": 8,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(sitepulse_queue_wait_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95 queue wait", "refId": "A" }],
+      "title": "Queue wait p95", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 }, "id": 9,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "targets": [{ "expr": "sum by (result) (rate(sitepulse_crawl_page_fetches_total[5m]))", "legendFormat": "{{result}}", "refId": "A" }],
+      "title": "Page fetches per second", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 }, "id": 10,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le) (rate(sitepulse_crawl_page_fetch_duration_seconds_bucket[5m])))", "legendFormat": "p95 page fetch", "refId": "A" }],
+      "title": "Page fetch latency p95", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 }, "id": 11,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "sitepulse_dependency_up", "legendFormat": "{{dependency}}", "refId": "A" }],
+      "title": "Dependency health (1 = up)", "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "sitepulse-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 40 }, "id": 12,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "single" } },
+      "targets": [{ "expr": "time() - sitepulse_worker_last_success_timestamp_seconds", "legendFormat": "seconds since last successful crawl", "refId": "A" }],
+      "title": "Worker success freshness", "type": "timeseries"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "tags": ["sitepulse", "performance"],
+  "templating": { "list": [] },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "SitePulse Performance",
+  "uid": "sitepulse-performance",
+  "version": 1
+}

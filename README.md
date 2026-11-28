@@ -19,6 +19,10 @@ docker compose up --build
 
 Copy `.env.example` to `.env` and change `POSTGRES_PASSWORD` for local use. PostgreSQL stores crawl jobs and per-crawl page records. Redis/BullMQ queues work, and a separate worker runs the Python crawler. Compose mounts persistent volumes for PostgreSQL and Redis.
 
+## Monitor performance
+
+Docker Compose also starts Prometheus and Grafana. Open Grafana at `http://localhost:3001` (local default `admin` / `sitepulse-local`) to view the provisioned **SitePulse Performance** dashboard. Prometheus is at `http://localhost:9090`; API metrics are available at `http://localhost:5000/metrics`. Change `GRAFANA_ADMIN_PASSWORD` in `.env` before sharing or exposing the monitoring stack. See [`performance/README.md`](performance/README.md) for the metric definitions and repeatable k6/load-test procedure.
+
 ## Run a crawl
 
 ```powershell

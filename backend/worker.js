@@ -4,12 +4,17 @@ const { spawn } = require('child_process');
 const path = require('path');
 const pool = require('./db');
 const { connection } = require('./queue');
+const workerMetrics = require('./workerMetrics');
+const { createMetricsServer } = require('./metricsServer');
 
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'sitepulse.py');
 
 async function processCrawl(job) {
     const { crawlId, url, maxPages, maxDepth } = job.data;
+    const attemptStartedAt = process.hrtime.bigint();
+    let attemptOutcome = 'failed';
+    let metricsTracked = false;
     let child;
     // Remove rows left by older crawler versions that could exceed maxPages
     // because concurrent fetches each passed the same pre-fetch limit check.
@@ -22,6 +27,9 @@ async function processCrawl(job) {
     let stderr = '';
     let pageWrites = Promise.resolve();
     const persistPage = async (page) => {
+        const resultLabel = page.status_code === 0 ? 'fetch_error' : page.status_code >= 400 ? 'http_error' : 'success';
+        workerMetrics.pageFetches.labels(resultLabel).inc();
+        workerMetrics.pageFetchDuration.observe(Math.max(0, page.response_time_ms || 0) / 1000);
         if (pagesCompleted >= maxPages) {
             const existing = await pool.query('SELECT 1 FROM crawl_pages WHERE crawl_id=$1 AND url=$2', [crawlId, page.url]);
             if (!existing.rowCount) return;
@@ -79,21 +87,34 @@ async function processCrawl(job) {
     }, 500);
     try {
         const started = await pool.query("UPDATE crawls SET status='running',started_at=COALESCE(started_at,now()),error=NULL WHERE id=$1 AND status='queued' RETURNING id", [crawlId]);
-        if (!started.rows.length) return;
+        if (!started.rows.length) {
+            attemptOutcome = 'cancelled';
+            return;
+        }
+        metricsTracked = true;
+        workerMetrics.activeJobs.inc();
+        if (Number.isFinite(job.timestamp)) workerMetrics.queueWait.observe(Math.max(0, Date.now() - job.timestamp) / 1000);
         await runPython;
-        if (cancelled) return;
+        if (cancelled) { attemptOutcome = 'cancelled'; return; }
         const failedPage = await pool.query('SELECT url FROM crawl_pages WHERE crawl_id=$1 AND status_code=0 LIMIT 1', [crawlId]);
         if (failedPage.rows.length) throw new Error(`Crawler could not fetch the requested page: ${failedPage.rows[0].url}`);
         await pool.query("UPDATE crawls SET status='completed',completed_at=now() WHERE id=$1 AND status='running'", [crawlId]);
+        attemptOutcome = 'completed';
+        workerMetrics.lastSuccess.set(Date.now() / 1000);
     } catch (err) {
-        if (cancelled) return;
+        if (cancelled) { attemptOutcome = 'cancelled'; return; }
         const willRetry = job.attemptsMade + 1 < job.opts.attempts;
+        attemptOutcome = willRetry ? 'retrying' : 'failed';
+        if (willRetry) workerMetrics.retries.inc();
         await pool.query(`UPDATE crawls SET status=$2,error=$3,completed_at=CASE WHEN $2='failed' THEN now() ELSE NULL END
             WHERE id=$1 AND status <> 'cancelled'`, [crawlId, willRetry ? 'queued' : 'failed', err.message.slice(0, 2000)]);
         throw err;
     } finally {
         clearInterval(monitor);
         if (child && child.exitCode === null) child.kill('SIGTERM');
+        if (metricsTracked) workerMetrics.activeJobs.dec();
+        workerMetrics.attempts.labels(attemptOutcome).inc();
+        workerMetrics.attemptDuration.labels(attemptOutcome).observe(Number(process.hrtime.bigint() - attemptStartedAt) / 1e9);
     }
 }
 
@@ -104,6 +125,10 @@ async function purgeExpiredCrawls() {
     if (result.rowCount) console.log(`Purged ${result.rowCount} expired crawls`);
 }
 function startWorker() {
+    let metricsServer;
+    if (process.env.WORKER_METRICS_ENABLED !== 'false') {
+        metricsServer = createMetricsServer();
+    }
     const worker = new Worker('sitepulse-crawls', processCrawl, {
         connection, concurrency: Number(process.env.WORKER_CONCURRENCY || 2),
         limiter: { max: Number(process.env.QUEUE_RATE_MAX || 10), duration: Number(process.env.QUEUE_RATE_DURATION_MS || 60000) },
@@ -112,7 +137,14 @@ function startWorker() {
     const retentionTimer = setInterval(() => purgeExpiredCrawls().catch((err) => console.error('Retention cleanup failed:', err.message)), 24 * 60 * 60 * 1000);
     worker.on('completed', (job) => console.log(`Crawl ${job.data.crawlId} completed`));
     worker.on('failed', (job, err) => console.error(`Crawl ${job?.data.crawlId} failed:`, err.message));
-    async function shutdown() { clearInterval(retentionTimer); await worker.close(); await connection.quit(); await pool.end(); process.exit(0); }
+    async function shutdown() {
+        clearInterval(retentionTimer);
+        if (metricsServer) await new Promise((resolve) => metricsServer.close(resolve));
+        await worker.close();
+        await connection.quit();
+        await pool.end();
+        process.exit(0);
+    }
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
     return worker;
