@@ -16,7 +16,15 @@ const app = express();
 const PORT = Number(process.env.PORT || 5000);
 const requestContext = new AsyncLocalStorage();
 const loginAttempts = new Map();
-app.use(cors());
+const allowedOrigins = new Set(
+    (process.env.CORS_ORIGINS || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5173,http://127.0.0.1:5173'))
+        .split(',').map((origin) => origin.trim()).filter(Boolean),
+);
+app.use(cors({
+    origin(origin, callback) {
+        callback(null, !origin || allowedOrigins.has(origin));
+    },
+}));
 app.use(express.json({ limit: '16kb' }));
 app.use((req, res, next) => {
     const requestId = req.get('x-request-id') || crypto.randomUUID();
@@ -52,7 +60,12 @@ async function ensurePublicHost(host) {
 
 const error = (res, status, code, message) => res.status(status).json({ error: { code, message } });
 app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
-app.get('/metrics', async (_req, res, next) => {
+app.get('/metrics', async (req, res, next) => {
+    const metricsToken = process.env.METRICS_TOKEN;
+    if ((process.env.NODE_ENV === 'production' && !metricsToken)
+        || (metricsToken && req.get('authorization') !== `Bearer ${metricsToken}`)) {
+        return res.sendStatus(metricsToken ? 401 : 404);
+    }
     try {
         const postgresState = pool.query("SELECT count(*)::int AS count FROM crawls WHERE status='running'")
             .then((result) => { apiMetrics.dependencyUp.labels('postgres').set(1); return result; })
