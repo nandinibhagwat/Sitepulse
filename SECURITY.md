@@ -10,9 +10,10 @@ Only the latest version on `main` is maintained.
 
 - Use your own random `JWT_SECRET` and `POSTGRES_PASSWORD`. The Compose defaults are for local use only.
 - Set `CORS_ORIGINS` to your dashboard's address and `METRICS_TOKEN` if `/metrics` is reachable.
+- Behind a proxy, set `TRUST_PROXY` to the number of proxies, so that the sign-in limit applies to each visitor. Do not set it when the API is reached directly, because callers could then invent their address.
 - Change the Grafana password before exposing it.
 
 ## Known limits
 
-- The sign-in limit is kept in memory, so it applies to each API process separately.
+- While Redis is unreachable, each API process counts sign-in attempts separately.
 - Access tokens cannot be revoked before they expire after one hour.

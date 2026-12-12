@@ -14,15 +14,17 @@ const { buildReport } = require('./report');
 const { compareCrawls } = require('./compare');
 const { pageExportRow, EXPORT_COLUMNS, csvLine } = require('./csvExport');
 const apiMetrics = require('./apiMetrics');
+const { allowAttempt, clearAttempts } = require('./loginLimit');
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
 const requestContext = new AsyncLocalStorage();
-const loginAttempts = new Map();
 const allowedOrigins = new Set(
     (process.env.CORS_ORIGINS || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5173,http://127.0.0.1:5173'))
         .split(',').map((origin) => origin.trim()).filter(Boolean),
 );
+// Behind a proxy, req.ip is the proxy's address unless Express knows how many proxies to trust.
+app.set('trust proxy', Number.parseInt(process.env.TRUST_PROXY, 10) || false);
 app.use(cors({
     origin(origin, callback) {
         callback(null, !origin || allowedOrigins.has(origin));
@@ -108,16 +110,11 @@ app.post('/api/v1/auth/register', async (req, res, next) => {
 
 app.post('/api/v1/auth/login', async (req, res, next) => {
     try {
-        const ip = req.ip;
-        const previous = loginAttempts.get(ip) || { count: 0, since: Date.now() };
-        if (Date.now() - previous.since > 15 * 60 * 1000) { previous.count = 0; previous.since = Date.now(); }
-        if (previous.count >= 10) return error(res, 429, 'LOGIN_RATE_LIMIT', 'Too many login attempts; try again later');
-        previous.count += 1;
-        loginAttempts.set(ip, previous);
+        if (!await allowAttempt(connection, req.ip)) return error(res, 429, 'LOGIN_RATE_LIMIT', 'Too many login attempts; try again later');
         const email = String(req.body.email || '').trim().toLowerCase();
         const { rows } = await pool.query('SELECT id,email,password_hash FROM users WHERE email=$1', [email]);
         if (!rows.length || !verifyPassword(String(req.body.password || ''), rows[0].password_hash)) return error(res, 401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
-        loginAttempts.delete(ip);
+        await clearAttempts(connection, req.ip);
         const user = { id: rows[0].id, email: rows[0].email };
         res.json({ data: { user, token: signToken(user), expiresIn: 3600 } });
     } catch (err) { next(err); }
