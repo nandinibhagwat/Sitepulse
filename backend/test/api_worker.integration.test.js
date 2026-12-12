@@ -10,7 +10,7 @@ test('authenticated API export/ownership/cancellation, retries, and retention wo
     const pool = require('../db');
     const { app } = require('../server');
     const { crawlQueue, connection } = require('../queue');
-    const { processCrawl, purgeExpiredCrawls } = require('../worker');
+    const { processCrawl, closeAbandonedCrawl, purgeExpiredCrawls } = require('../worker');
     const server = app.listen(0);
     await new Promise((resolve) => server.once('listening', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -110,6 +110,24 @@ test('authenticated API export/ownership/cancellation, retries, and retention wo
             assert.equal((await compare(second.id, `?with=${pendingId}`)).status, 409);
             assert.equal((await compare(second.id, '', outsiderToken)).status, 404);
             assert.equal((await compare(second.id, `?with=${randomUUID()}`)).status, 404);
+
+            // A worker died during this crawl, after saving one page, and the queue passed the job on.
+            const crawlOf = async (id) => (await pool.query('SELECT status,error,pages_completed FROM crawls WHERE id=$1', [id])).rows[0];
+            const interruptedId = await createCrawlRow(userId, 'running');
+            await pool.query("INSERT INTO crawl_pages(crawl_id,url,status_code) VALUES($1,'https://partial.test/',200)", [interruptedId]);
+            await processCrawl({ data: { crawlId: interruptedId, url: 'https://partial.test/', maxPages: 5, maxDepth: 1 }, attemptsMade: 0, opts: { attempts: 3 } });
+            assert.deepEqual(await crawlOf(interruptedId), { status: 'completed', error: null, pages_completed: 2 });
+
+            // The queue gave up after a second interruption. A job that will be retried is left alone.
+            const abandonedId = await createCrawlRow(userId, 'running');
+            const stalled = new Error('job stalled more than allowable limit');
+            await closeAbandonedCrawl({ data: { crawlId: abandonedId } }, stalled);
+            assert.equal((await crawlOf(abandonedId)).status, 'running');
+            await closeAbandonedCrawl({ data: { crawlId: abandonedId }, finishedOn: Date.now() }, stalled);
+            assert.equal((await crawlOf(abandonedId)).status, 'failed');
+            assert.match((await crawlOf(abandonedId)).error, /interrupted twice/);
+            await closeAbandonedCrawl({ data: { crawlId: interruptedId }, finishedOn: Date.now() }, stalled);
+            assert.equal((await crawlOf(interruptedId)).status, 'completed');
 
             const unreachable = await run('https://down.test/');
             assert.match(unreachable.outcome, /could not be reached/);

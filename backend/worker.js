@@ -92,7 +92,8 @@ async function processCrawl(job) {
         } catch (err) { console.error('Worker status check failed:', err.message); }
     }, 500);
     try {
-        const started = await pool.query("UPDATE crawls SET status='running',started_at=COALESCE(started_at,now()),error=NULL WHERE id=$1 AND status='queued' RETURNING id", [crawlId]);
+        // The crawl is already 'running' when the worker that had it died and the queue passed it on.
+        const started = await pool.query("UPDATE crawls SET status='running',started_at=COALESCE(started_at,now()),error=NULL WHERE id=$1 AND status IN ('queued','running') RETURNING id", [crawlId]);
         if (!started.rows.length) {
             attemptOutcome = 'cancelled';
             return;
@@ -127,6 +128,14 @@ async function processCrawl(job) {
     }
 }
 
+// When workers die during the same crawl twice, the queue gives up without calling processCrawl,
+// so the crawl has to be closed here. Otherwise it would count as active forever.
+async function closeAbandonedCrawl(job, err) {
+    if (!job?.finishedOn) return; // The queue will try this job again.
+    const reason = /stalled/.test(err.message) ? 'The scan was interrupted twice and was not tried again.' : err.message.slice(0, 2000);
+    await pool.query("UPDATE crawls SET status='failed',error=$2,completed_at=now() WHERE id=$1 AND status IN ('queued','running')", [job.data.crawlId, reason]);
+}
+
 const retentionDays = Math.max(1, Number(process.env.RETENTION_DAYS || 90));
 async function purgeExpiredCrawls() {
     // The two latest completed scans of a schedule are kept, so its newest report always has
@@ -158,7 +167,10 @@ function startWorker() {
     };
     startScheduled();
     worker.on('completed', (job) => console.log(`Crawl ${job.data.crawlId} completed`));
-    worker.on('failed', (job, err) => console.error(`Crawl ${job?.data.crawlId} failed:`, err.message));
+    worker.on('failed', (job, err) => {
+        console.error(`Crawl ${job?.data.crawlId} failed:`, err.message);
+        closeAbandonedCrawl(job, err).catch((dbError) => console.error('Could not close the crawl:', dbError.message));
+    });
     async function shutdown() {
         clearInterval(retentionTimer);
         clearTimeout(scheduleTimer);
@@ -174,4 +186,4 @@ function startWorker() {
 }
 
 if (require.main === module) startWorker();
-module.exports = { processCrawl, purgeExpiredCrawls, startWorker };
+module.exports = { processCrawl, closeAbandonedCrawl, purgeExpiredCrawls, startWorker };

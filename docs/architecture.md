@@ -12,7 +12,7 @@ flowchart LR
     Worker --> Web[Authorized public websites]
 ```
 
-The API owns request validation, identity, quota enforcement, crawl records, and queue submission. Workers are independent processes and can be scaled separately. Redis carries retryable job messages; PostgreSQL is the source of truth for job state and page results. The worker streams crawler results into PostgreSQL as they arrive, so progress survives worker restarts after each committed page.
+The API owns request validation, identity, quota enforcement, crawl records, and queue submission. Workers are independent processes and can be scaled separately. Redis carries retryable job messages; PostgreSQL is the source of truth for job state and page results. The worker streams crawler results into PostgreSQL as they arrive, so progress survives worker restarts after each committed page. If a worker dies during a crawl, the queue passes the crawl to another worker within about a minute. A crawl that is interrupted twice is marked as failed.
 
 ## Crawl and audit design
 
