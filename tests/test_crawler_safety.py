@@ -18,11 +18,12 @@ class FakeContent:
 
 
 class FakeResponse:
-    def __init__(self, status=200, chunks=(b'<html/>',), content_length=None):
+    def __init__(self, status=200, chunks=(b'<html/>',), content_length=None, headers=None):
         self.status = status
         self.content = FakeContent(chunks)
         self.content_length = content_length
         self.charset = 'utf-8'
+        self.headers = headers or {}
 
     async def __aenter__(self):
         return self
@@ -101,38 +102,57 @@ class CrawlerSafetyTests(unittest.IsolatedAsyncioTestCase):
         engine = make_engine()
         engine.max_response_bytes = 4
         session = FakeSession([FakeResponse(content_length=5)])
-        status, body, _ = await engine.fetch(session, 'https://example.com')
-        self.assertEqual((status, body), (0, None))
+        result = await engine.fetch(session, 'https://example.com')
+        self.assertEqual((result.status, result.body, result.error), (0, None, 'too_large'))
 
     async def test_rejects_streamed_oversized_response(self):
         engine = make_engine()
         engine.max_response_bytes = 4
         session = FakeSession([FakeResponse(chunks=(b'123', b'456'))])
-        status, body, _ = await engine.fetch(session, 'https://example.com')
-        self.assertEqual((status, body), (0, None))
+        result = await engine.fetch(session, 'https://example.com')
+        self.assertEqual((result.status, result.body, result.error), (0, None, 'too_large'))
 
     async def test_redirect_limit_is_explicit(self):
         engine = make_engine()
-        session = FakeSession([FakeResponse()])
-        await engine.fetch(session, 'https://example.com')
-        self.assertEqual(session.calls[0][1]['max_redirects'], 5)
-        self.assertTrue(session.calls[0][1]['allow_redirects'])
+        session = FakeSession([FakeResponse(302, headers={'Location': '/next'}) for _ in range(20)])
+        result = await engine.fetch(session, 'https://example.com')
+        self.assertEqual((result.status, result.error), (0, 'redirects'))
+        self.assertEqual(len(session.calls), 6)
+
+    async def test_redirect_to_private_ip_literal_is_never_requested(self):
+        # aiohttp does not call the resolver for IP literals, so the engine must check them.
+        for target in ('http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1:6379/', 'http://[::1]/'):
+            with self.subTest(target=target):
+                session = FakeSession([FakeResponse(302, headers={'Location': target}), FakeResponse()])
+                result = await make_engine().fetch(session, 'https://example.com')
+                self.assertEqual((result.status, result.error), (0, 'blocked'))
+                self.assertEqual([url for url, _ in session.calls], ['https://example.com'])
+
+    async def test_redirect_to_unusable_scheme_is_rejected(self):
+        session = FakeSession([FakeResponse(302, headers={'Location': 'file:///etc/passwd'})])
+        result = await make_engine().fetch(session, 'https://example.com')
+        self.assertEqual((result.status, result.error), (0, 'redirects'))
+
+    async def test_timeout_and_connection_errors_become_results(self):
+        for error, expected in ((asyncio.TimeoutError(), 'timeout'), (aiohttp.ClientConnectionError(), 'connection')):
+            with self.subTest(expected=expected):
+                result = await make_engine().fetch(FakeSession([error]), 'https://example.com')
+                self.assertEqual((result.status, result.error), (0, expected))
 
     async def test_retries_transient_server_errors_at_most_twice(self):
         engine = make_engine()
         session = FakeSession([FakeResponse(503), FakeResponse(503), FakeResponse(200)])
         with patch('asyncio.sleep', return_value=None):
-            status, body, _ = await engine.fetch(session, 'https://example.com')
-        self.assertEqual(status, 200)
-        self.assertEqual(body, '<html/>')
+            result = await engine.fetch(session, 'https://example.com')
+        self.assertEqual((result.status, result.body), (200, '<html/>'))
         self.assertEqual(len(session.calls), 3)
 
     async def test_retryable_status_has_three_attempts_maximum(self):
         engine = make_engine()
         session = FakeSession([FakeResponse(503), FakeResponse(503), FakeResponse(503)])
         with patch('asyncio.sleep', return_value=None):
-            status, body, _ = await engine.fetch(session, 'https://example.com')
-        self.assertEqual((status, body), (503, None))
+            result = await engine.fetch(session, 'https://example.com')
+        self.assertEqual((result.status, result.body), (503, None))
         self.assertEqual(len(session.calls), 3)
 
     async def test_fetch_timeout_is_bounded(self):
