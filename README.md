@@ -2,15 +2,18 @@
 
 [![CI](https://github.com/nandinibhagwat/Sitepulse/actions/workflows/ci.yml/badge.svg)](https://github.com/nandinibhagwat/Sitepulse/actions/workflows/ci.yml)
 
+Small technical faults pile up on a website without anyone noticing: a link breaks, a page loses its title, an image loads over HTTP. Checking every page by hand does not scale, and a bare score does not say what to fix.
+
 SitePulse crawls a website and tells you what is wrong with it: broken links, missing metadata, insecure resources, slow pages and indexing problems. Every finding names the affected URL and how to fix it, and the score can be re-derived from the checks behind it.
 
-![Audit report with score, issue counts and recommended actions](docs/images/audit-report.png)
+![Audit report with score, issue counts, changes since the last scan and recommended actions](docs/images/audit-report.png)
 
 ## Features
 
 - **Asynchronous crawler** (Python, `aiohttp`): five concurrent workers, request pacing, timeouts, retries with backoff, and page, depth and time limits. One failing page becomes a finding; it does not stop the crawl.
 - **12 technical SEO checks**, each returning pass, warning or critical with an explanation and a recommended fix.
 - **Explainable score**: the report shows the points each check earned.
+- **Scan comparison**: each report shows what changed since the last scan of the same site: new, worse, partly fixed and resolved issues.
 - **Queued scans**: the API accepts a scan and returns at once; a separate worker runs it, with live progress, cancellation and retries.
 - **Scan history** for each account, with reports, CSV export and automatic retention cleanup.
 - **SSRF protection**: every address, including each redirect hop, must be public before it is requested.
@@ -35,6 +38,10 @@ flowchart LR
 3. Each page is checked as it arrives and streamed to the worker, which commits it to PostgreSQL.
 4. When the crawl ends, site-wide checks (broken links, `robots.txt`, sitemap) are added.
 5. The report endpoint aggregates the stored checks into a score, a breakdown and an ordered list of actions.
+
+### Comparing scans
+
+An issue counts as resolved only if the newer scan ran the same check on the same URL and it passed. If the page was not reached or failed to load, the issue is listed as "not re-checked" instead. Scans with different page or depth limits reach different pages, so the report points that out next to the score change.
 
 More detail, including the trade-offs: [docs/architecture.md](docs/architecture.md).
 
@@ -123,6 +130,7 @@ All `/api/v1/crawls` endpoints need an `Authorization: Bearer <token>` header an
 | `GET /api/v1/crawls` | List recent crawls |
 | `GET /api/v1/crawls/{id}` | Status and progress |
 | `GET /api/v1/crawls/{id}/report` | Audit report; `409` until the crawl completes |
+| `GET /api/v1/crawls/{id}/compare` | Changes since the last scan of the same URL, or since `?with={id}` |
 | `GET /api/v1/crawls/{id}/pages` | Page results, paginated |
 | `GET /api/v1/crawls/{id}/export.csv` | Page results with their issues as CSV |
 | `POST /api/v1/crawls/{id}/cancel` | Cancel a queued or running crawl |
@@ -160,9 +168,22 @@ npm test
 ```
 
 - **Crawler** (`tests/`): every SEO check, URL normalization and scope, SSRF cases, and whole crawls against a local HTTP server covering broken links, dropped connections, redirects, `robots.txt`, limits and timeouts.
-- **API** (`backend/test/`): authentication, validation, metrics, scoring and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention and the full path from worker to report.
+- **API** (`backend/test/`): authentication, validation, metrics, scoring, scan comparison and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention and the full path from worker to report.
 
-GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashboard's lint and build.
+GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashboard's lint and build. It also fails on known high-severity vulnerabilities in production packages.
+
+## Deploy
+
+[`render.yaml`](render.yaml) is a [Render](https://render.com) blueprint for the API, worker, dashboard, PostgreSQL and Redis. Its services use paid plans. Create a blueprint from this repository, then set `CORS_ORIGINS` on the API to the dashboard's address. Render generates `JWT_SECRET` and `METRICS_TOKEN`, and migrations run before each deploy.
+
+## Security
+
+- The crawler connects only to public addresses and checks every redirect before following it.
+- Passwords are hashed, access tokens last one hour, and every query is limited to the signed-in account.
+- Accounts have daily, concurrent, page and depth limits, and sign-in attempts are limited.
+- CSV cells are escaped so that page text cannot run as a spreadsheet formula.
+
+See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change.
 
 ## Project layout
 
@@ -185,5 +206,4 @@ GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashbo
 ## Possible next steps
 
 - Scheduled scans and alerts on regressions
-- Comparing two scans of the same site
 - Rendering JavaScript pages
