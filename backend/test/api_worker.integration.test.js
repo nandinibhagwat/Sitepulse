@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 test('authenticated API export/ownership/cancellation, retries, and retention work with PostgreSQL + Redis', {
@@ -65,6 +66,40 @@ test('authenticated API export/ownership/cancellation, retries, and retention wo
         const outsiderToken = outsiderAccount.token;
         const hidden = await fetch(`${base}/api/v1/crawls/${completedId}`, { headers: authHeader(outsiderToken) });
         assert.equal(hidden.status, 404);
+
+        // Ownership and readiness of the report.
+        assert.equal((await fetch(`${base}/api/v1/crawls/${completedId}/report`, { headers: authHeader(outsiderToken) })).status, 404);
+        const pendingId = await createCrawlRow(userId);
+        assert.equal((await fetch(`${base}/api/v1/crawls/${pendingId}/report`, { headers: authHeader(token) })).status, 409);
+
+        // A crawl with one unreachable page completes and reports it; a crawl
+        // that never gets an answer fails.
+        const crawlerEnv = { python: process.env.PYTHON_EXECUTABLE, script: process.env.CRAWLER_SCRIPT };
+        process.env.PYTHON_EXECUTABLE = process.execPath;
+        process.env.CRAWLER_SCRIPT = path.join(__dirname, 'fixtures', 'fake-crawler.js');
+        const run = async (url) => {
+            const id = await createCrawlRow(userId);
+            const job = { data: { crawlId: id, url, maxPages: 5, maxDepth: 1 }, attemptsMade: 2, opts: { attempts: 3 } };
+            const outcome = await processCrawl(job).then(() => 'ok', (err) => err.message);
+            return { id, outcome };
+        };
+        try {
+            const partial = await run('https://partial.test/');
+            assert.equal(partial.outcome, 'ok');
+            const { data: report } = await (await fetch(`${base}/api/v1/crawls/${partial.id}/report`, { headers: authHeader(token) })).json();
+            assert.equal(report.summary.pagesCrawled, 2);
+            assert.equal(report.summary.critical, 2);
+            assert.equal(report.pages[0].title, 'Ünïcode ✓');
+            assert.equal(report.coverage.links_checked, 1);
+            assert.deepEqual(report.recommendedActions.map((action) => action.check).sort(), ['broken_links', 'http_status']);
+            const unreachable = await run('https://down.test/');
+            assert.match(unreachable.outcome, /could not be reached/);
+            assert.equal((await pool.query('SELECT status FROM crawls WHERE id=$1', [unreachable.id])).rows[0].status, 'failed');
+        } finally {
+            for (const [name, value] of [['PYTHON_EXECUTABLE', crawlerEnv.python], ['CRAWLER_SCRIPT', crawlerEnv.script]]) {
+                if (value === undefined) delete process.env[name]; else process.env[name] = value;
+            }
+        }
 
         const cancelId = await createCrawlRow(userId);
         await crawlQueue.add('crawl', { crawlId: cancelId }, { jobId: cancelId });

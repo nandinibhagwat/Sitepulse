@@ -10,6 +10,8 @@ const pool = require('./db');
 const { crawlQueue, connection } = require('./queue');
 const { validateRequest, isPublicAddress } = require('./validation');
 const { signToken, hashPassword, verifyPassword, requireAuth } = require('./auth');
+const { buildReport } = require('./report');
+const { pageExportRow, EXPORT_COLUMNS, csvLine } = require('./csvExport');
 const apiMetrics = require('./apiMetrics');
 
 const app = express();
@@ -187,11 +189,22 @@ app.get('/api/v1/crawls/:id/pages', async (req, res, next) => {
         const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
         const [crawl, pages, total] = await Promise.all([
             pool.query('SELECT status FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]),
-            pool.query('SELECT url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics FROM crawl_pages WHERE crawl_id=$1 AND EXISTS (SELECT 1 FROM crawls WHERE id=$1 AND user_id=$4) ORDER BY id LIMIT $2 OFFSET $3', [req.params.id, limit, offset, req.user.sub]),
+            pool.query('SELECT url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics,checks FROM crawl_pages WHERE crawl_id=$1 AND EXISTS (SELECT 1 FROM crawls WHERE id=$1 AND user_id=$4) ORDER BY id LIMIT $2 OFFSET $3', [req.params.id, limit, offset, req.user.sub]),
             pool.query('SELECT count(*)::int AS count FROM crawl_pages WHERE crawl_id=$1 AND EXISTS (SELECT 1 FROM crawls WHERE id=$1 AND user_id=$2)', [req.params.id, req.user.sub]),
         ]);
         if (!crawl.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
         res.json({ data: pages.rows, meta: { offset, limit, count: total.rows[0].count, status: crawl.rows[0].status } });
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+app.get('/api/v1/crawls/:id/report', async (req, res, next) => {
+    try {
+        const crawl = await pool.query('SELECT * FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]);
+        if (!crawl.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
+        if (crawl.rows[0].status !== 'completed') return error(res, 409, 'REPORT_NOT_READY', `crawl is ${crawl.rows[0].status}; a report exists only for completed crawls`);
+        // Bounded by max_pages (at most 500 rows).
+        const pages = await pool.query('SELECT url,status_code,response_time_ms,page_title,checks FROM crawl_pages WHERE crawl_id=$1 ORDER BY id', [req.params.id]);
+        res.json({ data: buildReport(crawl.rows[0], pages.rows) });
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
 });
 
@@ -201,15 +214,13 @@ app.get('/api/v1/crawls/:id/export.csv', async (req, res, next) => {
         if (!crawl.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="sitepulse-${req.params.id}.csv"`);
-        const columns = ['url','status_code','response_time_ms','page_title','meta_desc','h1_present','has_analytics'];
-        const csvCell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-        res.write(columns.map(csvCell).join(',') + '\r\n');
+        res.write(csvLine(EXPORT_COLUMNS));
         let offset = 0;
         const batchSize = 500;
         while (true) {
-            const { rows } = await pool.query(`SELECT ${columns.join(',')} FROM crawl_pages WHERE crawl_id=$1 ORDER BY id LIMIT $2 OFFSET $3`, [req.params.id, batchSize, offset]);
+            const { rows } = await pool.query(`SELECT url,status_code,response_time_ms,page_title,meta_desc,h1_present,has_analytics,checks FROM crawl_pages WHERE crawl_id=$1 ORDER BY id LIMIT $2 OFFSET $3`, [req.params.id, batchSize, offset]);
             if (!rows.length) break;
-            for (const row of rows) res.write(columns.map((column) => csvCell(row[column])).join(',') + '\r\n');
+            for (const row of rows) res.write(csvLine(pageExportRow(row)));
             offset += rows.length;
             if (rows.length < batchSize) break;
         }

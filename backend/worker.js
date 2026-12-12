@@ -8,7 +8,8 @@ const workerMetrics = require('./workerMetrics');
 const { createMetricsServer } = require('./metricsServer');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCRIPT = path.join(ROOT, 'sitepulse.py');
+// CRAWLER_SCRIPT lets tests substitute a scripted crawler.
+const crawlerScript = () => process.env.CRAWLER_SCRIPT || path.join(ROOT, 'sitepulse.py');
 
 async function processCrawl(job) {
     const { crawlId, url, maxPages, maxDepth } = job.data;
@@ -26,6 +27,8 @@ async function processCrawl(job) {
     let cancelled = false;
     let stderr = '';
     let pageWrites = Promise.resolve();
+    const persistSiteAudit = ({ checks, coverage }) => pool.query('UPDATE crawls SET site_audit=$2 WHERE id=$1',
+        [crawlId, JSON.stringify({ checks, coverage })]);
     const persistPage = async (page) => {
         const resultLabel = page.status_code === 0 ? 'fetch_error' : page.status_code >= 400 ? 'http_error' : 'success';
         workerMetrics.pageFetches.labels(resultLabel).inc();
@@ -34,30 +37,34 @@ async function processCrawl(job) {
             const existing = await pool.query('SELECT 1 FROM crawl_pages WHERE crawl_id=$1 AND url=$2', [crawlId, page.url]);
             if (!existing.rowCount) return;
         }
-        const result = await pool.query(`INSERT INTO crawl_pages (crawl_id,url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (crawl_id,url) DO UPDATE SET
+        const result = await pool.query(`INSERT INTO crawl_pages (crawl_id,url,status_code,response_time_ms,page_title,h1_present,meta_desc,has_analytics,checks)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (crawl_id,url) DO UPDATE SET
             status_code=EXCLUDED.status_code,response_time_ms=EXCLUDED.response_time_ms,page_title=EXCLUDED.page_title,
-            h1_present=EXCLUDED.h1_present,meta_desc=EXCLUDED.meta_desc,has_analytics=EXCLUDED.has_analytics
+            h1_present=EXCLUDED.h1_present,meta_desc=EXCLUDED.meta_desc,has_analytics=EXCLUDED.has_analytics,checks=EXCLUDED.checks
             RETURNING (xmax=0) AS inserted`,
-        [crawlId, page.url, page.status_code, page.response_time_ms, page.page_title, page.h1_present, page.meta_desc, page.has_analytics]);
+        [crawlId, page.url, page.status_code, page.response_time_ms, page.page_title, page.h1_present, page.meta_desc, page.has_analytics, page.checks ? JSON.stringify(page.checks) : null]);
         if (result.rows[0]?.inserted) pagesCompleted += 1;
         await pool.query("UPDATE crawls SET pages_completed=$2,pages_discovered=$2 WHERE id=$1 AND status='running'", [crawlId, pagesCompleted]);
     };
+    const persistRecord = (line) => {
+        const record = JSON.parse(line);
+        return record.type === 'site' ? persistSiteAudit(record) : persistPage(record);
+    };
     const runPython = new Promise((resolve, reject) => {
         child = spawn(process.env.PYTHON_EXECUTABLE || (process.platform === 'win32' ? 'python' : 'python3'),
-            [SCRIPT, url, '--pages', String(maxPages), '--depth', String(maxDepth), '--results-file', '-'], {
+            [crawlerScript(), url, '--pages', String(maxPages), '--depth', String(maxDepth), '--results-file', '-'], {
                 cwd: ROOT, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, stdio: ['ignore', 'pipe', 'pipe'],
             });
         let pending = '';
+        // Decode as a stream: a multi-byte character can be split across two chunks.
+        child.stdout.setEncoding('utf8');
         child.stdout.on('data', (chunk) => {
-            pending += chunk.toString('utf8');
+            pending += chunk;
             const lines = pending.split(/\r?\n/);
             pending = lines.pop();
             for (const line of lines) {
                 if (!line.trim()) continue;
-                pageWrites = pageWrites.then(async () => {
-                    await persistPage(JSON.parse(line));
-                }).catch(reject);
+                pageWrites = pageWrites.then(() => persistRecord(line)).catch(reject);
             }
         });
         child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-8000); });
@@ -66,9 +73,7 @@ async function processCrawl(job) {
             try {
                 if (pending.trim()) {
                     const finalLine = pending.trim();
-                    pageWrites = pageWrites.then(async () => {
-                        await persistPage(JSON.parse(finalLine));
-                    });
+                    pageWrites = pageWrites.then(() => persistRecord(finalLine));
                 }
                 await pageWrites;
                 if (code === 0) resolve(); else reject(new Error(stderr.trim() || `Crawler exited with ${code}`));
@@ -96,8 +101,11 @@ async function processCrawl(job) {
         if (Number.isFinite(job.timestamp)) workerMetrics.queueWait.observe(Math.max(0, Date.now() - job.timestamp) / 1000);
         await runPython;
         if (cancelled) { attemptOutcome = 'cancelled'; return; }
-        const failedPage = await pool.query('SELECT url FROM crawl_pages WHERE crawl_id=$1 AND status_code=0 LIMIT 1', [crawlId]);
-        if (failedPage.rows.length) throw new Error(`Crawler could not fetch the requested page: ${failedPage.rows[0].url}`);
+        // A page that cannot be fetched is a finding in the report, not a failed
+        // crawl. The crawl fails only when the site never answered at all.
+        const reach = await pool.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE status_code <> 0)::int AS answered
+            FROM crawl_pages WHERE crawl_id=$1`, [crawlId]);
+        if (reach.rows[0].total > 0 && reach.rows[0].answered === 0) throw new Error(`The site could not be reached: ${url}`);
         await pool.query("UPDATE crawls SET status='completed',completed_at=now() WHERE id=$1 AND status='running'", [crawlId]);
         attemptOutcome = 'completed';
         workerMetrics.lastSuccess.set(Date.now() / 1000);
