@@ -207,3 +207,7 @@ See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRI
 
 - Scheduled scans and alerts on regressions
 - Rendering JavaScript pages
+
+## License
+
+[MIT](LICENSE)
