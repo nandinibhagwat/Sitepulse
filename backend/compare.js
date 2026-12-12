@@ -27,20 +27,28 @@ function compareCrawls(previous, current) {
     const after = index(collectResults(current.crawl, current.pages));
     const urls = ({ pages }) => new Set(pages.map((page) => page.url));
     const [oldUrls, newUrls] = [urls(previous), urls(current)];
-    const loadedNow = new Set(current.pages.filter((page) => page.status_code >= 200 && page.status_code < 400).map((page) => page.url));
+    const loaded = ({ pages }) => new Set(pages.filter((page) => page.status_code >= 200 && page.status_code < 400).map((page) => page.url));
+    const [loadedBefore, loadedNow] = [loaded(previous), loaded(current)];
 
     // An issue is resolved only if the newer crawl looked again and found nothing.
     // Broken links are stored under the link target, which has no passing result of its own.
-    const passesNow = (issue) => (issue.check === 'broken_links'
-        ? loadedNow.has(issue.url)
-        : after.get(keyOf(issue))?.status === 'pass');
+    const passes = (issue, results, loadedUrls) => (issue.check === 'broken_links'
+        ? loadedUrls.has(issue.url)
+        : results.get(keyOf(issue))?.status === 'pass');
 
     const changes = { newIssues: [], worsened: [], improved: [], resolved: [], notRechecked: [] };
     let unchanged = 0;
     for (const [key, result] of after) {
         if (result.status === 'pass') continue;
         const earlier = before.get(key)?.status;
-        if (!earlier || earlier === 'pass') changes.newIssues.push({ ...describe(result), onNewPage: newUrls.has(result.url) && !oldUrls.has(result.url) });
+        if (!earlier || earlier === 'pass') {
+            changes.newIssues.push({
+                ...describe(result),
+                onNewPage: newUrls.has(result.url) && !oldUrls.has(result.url),
+                // False when the earlier crawl did not run this check here, so the issue may be older.
+                passedBefore: passes(result, before, loadedBefore),
+            });
+        }
         else if (SEVERITY[result.status] > SEVERITY[earlier]) changes.worsened.push(describe(result, earlier));
         else if (SEVERITY[result.status] < SEVERITY[earlier]) changes.improved.push(describe(result, earlier));
         else unchanged += 1;
@@ -48,7 +56,7 @@ function compareCrawls(previous, current) {
     for (const [key, issue] of before) {
         const stillFound = after.has(key) && after.get(key).status !== 'pass';
         if (issue.status === 'pass' || stillFound) continue;
-        changes[passesNow(issue) ? 'resolved' : 'notRechecked'].push(describe(issue));
+        changes[passes(issue, after, loadedNow) ? 'resolved' : 'notRechecked'].push(describe(issue));
     }
     const weightOf = (issue) => CHECKS[issue.check]?.weight || 1;
     for (const list of Object.values(changes)) {
@@ -73,4 +81,17 @@ function compareCrawls(previous, current) {
     };
 }
 
-module.exports = { compareCrawls };
+// One slow answer says little about a site, and it would raise alerts at random.
+const NOT_ALERTED = new Set(['response_time']);
+
+// The problems to alert about: those that the earlier scan looked for and did not find. A scan that
+// stops at a limit reaches slightly different pages each time, so a page it did not reach may have
+// had the problem already.
+function newProblems(comparison, previousCrawl) {
+    const coverage = previousCrawl.site_audit?.coverage;
+    const sawWholeSite = Boolean(coverage) && !coverage.timed_out && coverage.links_unchecked <= coverage.blocked_by_robots;
+    return [...comparison.worsened, ...comparison.newIssues.filter((issue) => issue.passedBefore || (issue.onNewPage && sawWholeSite))]
+        .filter((issue) => !NOT_ALERTED.has(issue.check));
+}
+
+module.exports = { compareCrawls, newProblems };

@@ -34,6 +34,9 @@ export const startCrawl = async (options) => (await post('/api/v1/crawls', optio
 export const listSchedules = async () => (await json('/api/v1/schedules')).data;
 export const createSchedule = async (options) => (await post('/api/v1/schedules', options)).data;
 export const removeSchedule = (id) => send(`/api/v1/schedules/${id}`, { method: 'DELETE' });
+export const getAlertWebhook = async () => (await json('/api/v1/alert-webhook')).data;
+export const saveAlertWebhook = async (url) => (await json('/api/v1/alert-webhook', { method: 'PUT', body: JSON.stringify({ url }) })).data;
+export const removeAlertWebhook = () => send('/api/v1/alert-webhook', { method: 'DELETE' });
 export const cancelCrawl = (id) => post(`/api/v1/crawls/${id}/cancel`);
 
 export async function downloadCsv(id) {

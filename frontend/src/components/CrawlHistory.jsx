@@ -12,6 +12,7 @@ export default function CrawlHistory({ crawls, selectedId, onSelect }) {
                             <span className="history-host">{crawl.normalized_host}</span>
                             <span className="hint">{formatDate(crawl.created_at)} · {crawl.pages_completed} pages</span>
                             <span className={`badge ${crawl.status}`}>{crawl.status}</span>
+                            {crawl.new_problems > 0 && <span className="badge critical">{crawl.new_problems} new {crawl.new_problems === 1 ? 'problem' : 'problems'}</span>}
                         </button>
                     </li>
                 ))}

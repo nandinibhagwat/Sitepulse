@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { atTheSameMoment } = require('./fixtures/overlap');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -34,24 +35,6 @@ test('scheduled scans', { skip: !process.env.DATABASE_URL || !process.env.REDIS_
     const finishCrawls = async (userId) => {
         await pool.query("UPDATE crawls SET status='running' WHERE user_id=$1 AND status='queued'", [userId]);
         await pool.query("UPDATE crawls SET status='completed' WHERE user_id=$1 AND status='running'", [userId]);
-    };
-    // Holds the schedule's row until every task is about to change it, so that they really overlap.
-    const atTheSameMoment = async (id, tasks) => {
-        const holder = await pool.connect();
-        try {
-            await holder.query('BEGIN');
-            await holder.query('SELECT 1 FROM schedules WHERE id=$1 FOR UPDATE', [id]);
-            const finished = Promise.all(tasks.map((task) => task()));
-            const waiting = async () => (await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
-                WHERE wait_event_type='Lock' AND query LIKE 'WITH due AS%'`)).rows[0].count;
-            const deadline = Date.now() + 5000;
-            while (await waiting() < tasks.length) {
-                assert.ok(Date.now() < deadline, 'the tasks did not overlap');
-                await new Promise((resolve) => setTimeout(resolve, 20));
-            }
-            await holder.query('COMMIT');
-            await finished;
-        } finally { holder.release(true); }
     };
     const makeDue = (id, ago) => pool.query('UPDATE schedules SET next_run_at = now() - $2::interval WHERE id=$1', [id, ago]);
 
@@ -99,7 +82,7 @@ test('scheduled scans', { skip: !process.env.DATABASE_URL || !process.env.REDIS_
             const { data: { schedule } } = await call(user.token, 'POST', '/schedules', weekly());
             await finishCrawls(user.id);
             await makeDue(schedule.id, '17 days');
-            await atTheSameMoment(schedule.id, [1, 2, 3].map(() => runDueSchedules));
+            await atTheSameMoment(pool, { row: ['SELECT 1 FROM schedules WHERE id=$1 FOR UPDATE', [schedule.id]], waitingFor: 'WITH due AS%' }, [1, 2, 3].map(() => runDueSchedules));
             assert.equal((await crawlsOf(user.id)).length, 2);
             // Due 17 days ago and every 7 days: the next slot is 21 days after that, in 4 days.
             const [{ next_run_at: next }] = (await call(user.token, 'GET', '/schedules')).data;

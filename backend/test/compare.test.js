@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { compareCrawls } = require('../compare');
+const { compareCrawls, newProblems } = require('../compare');
 
 const HOME = 'https://e.com/';
 const url = (path) => `${HOME}${path}`;
@@ -64,4 +64,43 @@ test('identical scans have no changes', () => {
     assert.equal(result.scoreChange, 0);
     assert.equal(result.unchanged, 1);
     for (const list of ['newIssues', 'worsened', 'improved', 'resolved', 'notRechecked', 'pagesAdded', 'pagesRemoved']) assert.deepEqual(result[list], [], list);
+});
+
+const whole = { links_checked: 5, links_unchecked: 1, blocked_by_robots: 1, timed_out: false };
+const withCoverage = (item, coverage) => { item.crawl.site_audit.coverage = coverage; return item; };
+const problemsIn = (before, after) => ids(newProblems(compareCrawls(before, after), before.crawl));
+
+test('alerts name issues that became worse and checks that used to pass, critical first', () => {
+    assert.deepEqual(problemsIn(
+        scan('a', [page(HOME, { title: 'warning', h1: 'pass', canonical: 'pass', image_alt: 'warning', https: 'fail' })]),
+        scan('b', [page(HOME, { title: 'fail', h1: 'warning', canonical: 'fail', image_alt: 'warning', https: 'fail' })]),
+    ), [`title ${HOME}`, `canonical ${HOME}`, `h1 ${HOME}`]);
+});
+
+test('a page that works again does not raise alerts for its old issues', () => {
+    const before = scan('a', [page(url('x'), { http_status: 'fail' }, 503)], [], {});
+    const after = scan('b', [page(url('x'), { http_status: 'pass', h1: 'warning' })]);
+    assert.equal(compareCrawls(before, after).newIssues[0].passedBefore, false);
+    assert.deepEqual(problemsIn(withCoverage(before, whole), after), []);
+});
+
+test('one slow answer does not raise an alert', () => {
+    assert.deepEqual(problemsIn(scan('a', [page(HOME, { response_time: 'pass' })]), scan('b', [page(HOME, { response_time: 'warning' })])), []);
+});
+
+test('a page missing from the earlier scan counts only if that scan saw the whole site', () => {
+    const before = () => scan('a', [page(HOME, {})]);
+    const after = scan('b', [page(HOME, {}), page(url('new'), { title: 'fail' })]);
+    assert.deepEqual(problemsIn(withCoverage(before(), whole), after), [`title ${url('new')}`]);
+    assert.deepEqual(problemsIn(withCoverage(before(), { ...whole, links_unchecked: 2 }), after), []);
+    assert.deepEqual(problemsIn(withCoverage(before(), { ...whole, timed_out: true }), after), []);
+    assert.deepEqual(problemsIn(before(), after), []);
+});
+
+test('a link that breaks is a new problem only if its target loaded before', () => {
+    const broken = [check('broken_links', 'fail', url('x'))];
+    const after = scan('b', [page(HOME, {}), page(url('x'), {}, 404)], broken);
+    assert.deepEqual(problemsIn(scan('a', [page(HOME, {}), page(url('x'), {})]), after), [`broken_links ${url('x')}`]);
+    assert.deepEqual(problemsIn(scan('a', [page(HOME, {})]), after), []);
+    assert.deepEqual(problemsIn(scan('a', [page(HOME, {}), page(url('x'), {}, 404)], broken), after), []);
 });

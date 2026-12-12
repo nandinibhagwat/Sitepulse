@@ -16,6 +16,7 @@ SitePulse crawls a website and tells you what is wrong with it: broken links, mi
 - **Scan comparison**: each report shows what changed since the last scan of the same site: new, worse, partly fixed and resolved issues.
 - **Queued scans**: the API accepts a scan and returns at once; a separate worker runs it, with live progress, cancellation and retries.
 - **Scheduled scans** every day, every week or every 30 days. Each report shows what changed since the scan before it.
+- **Alerts** in Slack, Discord or your own service when a scheduled scan finds new problems or fails.
 - **Scan history** for each account, with reports, CSV export and automatic retention cleanup.
 - **SSRF protection**: every address, including each redirect hop, must be public before it is requested.
 - **Monitoring**: Prometheus metrics and a provisioned Grafana dashboard.
@@ -43,6 +44,28 @@ flowchart LR
 ### Comparing scans
 
 An issue counts as resolved only if the newer scan ran the same check on the same URL and it passed. If the page was not reached or failed to load, the issue is listed as "not re-checked" instead. Scans with different page or depth limits reach different pages, so the report points that out next to the score change.
+
+### Alerts
+
+Schedule a scan, then paste a webhook address from [Slack](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks), Discord or your own service under **Alerts**. SitePulse sends a test message first and saves the address only if it is accepted. The message lists the first problems and links to the report:
+
+```text
+SitePulse found 3 new problems on http://shop.example/
+Score: 86 → 63
+• HTTP status (critical): http://shop.example/about.html
+• Broken internal links (critical): http://shop.example/about.html
+• Page title (critical): http://shop.example/products.html
+Report: http://localhost:5173/?scan=fa804657-739f-442a-99fd-b7a904943b6e
+```
+
+To avoid false alarms, an alert counts only problems that the scan before it checked for and did not find:
+
+- A page that was down does not raise alerts for its old issues when it comes back.
+- If the earlier scan stopped at a page or depth limit, problems on pages it did not reach are left out. The report still lists them.
+- Slow responses are left out, because one slow answer says little about a site.
+- A site that stays down raises one alert, not one for every scan.
+
+An undelivered alert is sent again up to four times over about 13 hours, and the dashboard shows the reason. Your own service receives the same message as JSON, with up to 50 problems. Its format is in [docs/openapi.yaml](docs/openapi.yaml).
 
 More detail, including the trade-offs: [docs/architecture.md](docs/architecture.md).
 
@@ -114,6 +137,7 @@ The crawler connects to sites directly and does not use an HTTP proxy.
 | `TRUST_PROXY` | Number of proxies in front of the API. Set it behind a proxy; otherwise all visitors share one sign-in limit | None |
 | `WORKER_CONCURRENCY` | Crawls run in parallel by one worker | `2` |
 | `RETENTION_DAYS` | Retention for crawls without an account setting | `90` |
+| `DASHBOARD_URL` | Dashboard address used for report links in alerts | `http://localhost:5173` in Compose, otherwise no link |
 | `METRICS_TOKEN` | Protects `/metrics`; without it, the endpoint is off in production | None |
 | `VITE_API_URL` | API address used by the dashboard build | `http://localhost:5000` |
 
@@ -123,7 +147,7 @@ Start PostgreSQL and Redis and set `DATABASE_URL`, `REDIS_URL` and `JWT_SECRET`.
 
 ## API
 
-All `/api/v1/crawls` endpoints need an `Authorization: Bearer <token>` header and return only the caller's own crawls. The full contract is in [docs/openapi.yaml](docs/openapi.yaml).
+Except for the first row and the operations row, every endpoint needs an `Authorization: Bearer <token>` header and covers only the caller's own account. The full contract is in [docs/openapi.yaml](docs/openapi.yaml).
 
 | Method and path | Purpose |
 | --- | --- |
@@ -136,6 +160,8 @@ All `/api/v1/crawls` endpoints need an `Authorization: Bearer <token>` header an
 | `GET /api/v1/crawls/{id}/pages` | Page results, paginated |
 | `GET /api/v1/crawls/{id}/export.csv` | Page results with their issues as CSV |
 | `POST /api/v1/crawls/{id}/cancel` | Cancel a queued or running crawl |
+| `GET /api/v1/schedules`, `POST /api/v1/schedules`, `DELETE /api/v1/schedules/{id}` | List, add and remove scheduled scans |
+| `GET`, `PUT` and `DELETE /api/v1/alert-webhook` | See, set and turn off where alerts go |
 | `GET /health/live`, `GET /health/ready`, `GET /metrics` | Operations |
 
 ```json
@@ -170,17 +196,17 @@ npm test
 ```
 
 - **Crawler** (`tests/`): every SEO check, URL normalization and scope, SSRF cases, and whole crawls against a local HTTP server covering broken links, dropped connections, redirects, `robots.txt`, limits and timeouts.
-- **API** (`backend/test/`): authentication, validation, metrics, scoring, scan comparison and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention, scheduled scans and the full path from worker to report.
+- **API** (`backend/test/`): authentication, validation, metrics, scoring, scan comparison and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention, scheduled scans, alerts and the full path from worker to report.
 
 GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashboard's lint and build. It also fails on known high-severity vulnerabilities in production packages.
 
 ## Deploy
 
-[`render.yaml`](render.yaml) is a [Render](https://render.com) blueprint for the API, worker, dashboard, PostgreSQL and Redis. Its services use paid plans. Create a blueprint from this repository, then set `CORS_ORIGINS` on the API to the dashboard's address and `TRUST_PROXY` to the number of proxies in front of it. Render generates `JWT_SECRET` and `METRICS_TOKEN`, and migrations run before each deploy.
+[`render.yaml`](render.yaml) is a [Render](https://render.com) blueprint for the API, worker, dashboard, PostgreSQL and Redis. Its services use paid plans. Create a blueprint from this repository, then set `CORS_ORIGINS` on the API and `DASHBOARD_URL` on the worker to the dashboard's address, and `TRUST_PROXY` on the API to the number of proxies in front of it. Render generates `JWT_SECRET` and `METRICS_TOKEN`, and migrations run before each deploy.
 
 ## Security
 
-- The crawler connects only to public addresses and checks every redirect before following it.
+- The crawler connects only to public addresses and checks every redirect before following it. Alerts also go only to public addresses, and never follow redirects.
 - Passwords are hashed, access tokens last one hour, and every query is limited to the signed-in account.
 - Accounts have daily, concurrent, page, depth and schedule limits, and sign-in attempts are limited across all API processes.
 - CSV cells are escaped so that page text cannot run as a spreadsheet formula.
@@ -203,10 +229,11 @@ See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRI
 - The crawler reads HTML as served and does not run JavaScript, so pages rendered only in the browser look empty.
 - Broken-link checks cover internal links reached within the page and depth limits. The report states how many links were not checked.
 - Recommendations are rule-based, not AI-generated.
+- Alerts go to one webhook address per account. Email is not supported, because SitePulse does not verify email addresses.
 
 ## Possible next steps
 
-- Alerts when a scheduled scan finds new problems
+- A separate alert address for each scheduled scan
 - Rendering JavaScript pages
 
 ## License

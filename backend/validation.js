@@ -18,6 +18,13 @@ function validateSchedule(body = {}) {
     return { value: { ...request.value, everyDays: body.everyDays } };
 }
 
+function validateWebhook(body = {}) {
+    let parsed;
+    try { parsed = new URL(body.url); } catch { return { error: 'url must be a valid absolute URL' }; }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return { error: 'url must use https and cannot contain credentials' };
+    return { value: parsed.toString() };
+}
+
 function isPublicAddress(address) {
     if (net.isIP(address) === 4) {
         const [a, b] = address.split('.').map(Number);
@@ -27,4 +34,4 @@ function isPublicAddress(address) {
     return net.isIP(address) === 6 && ip !== '::' && ip !== '::1' && !ip.startsWith('fc') && !ip.startsWith('fd') && !ip.startsWith('fe80:') && !ip.startsWith('ff') && !(ip.startsWith('::ffff:') && !isPublicAddress(ip.slice(7)));
 }
 
-module.exports = { validateRequest, validateSchedule, isPublicAddress };
+module.exports = { validateRequest, validateSchedule, validateWebhook, isPublicAddress };
