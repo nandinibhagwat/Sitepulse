@@ -72,6 +72,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       PYTHON_EXECUTABLE: python3
       WORKER_METRICS_PORT: 9101
+      DASHBOARD_URL: ${DASHBOARD_URL:-http://localhost:5173}
     expose:
       - "9101"
     depends_on:

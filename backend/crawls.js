@@ -20,4 +20,7 @@ const enqueueCrawl = (crawl) => crawlQueue.add('crawl',
     { crawlId: crawl.id, url: crawl.url, maxPages: crawl.max_pages, maxDepth: crawl.max_depth },
     { jobId: crawl.id, attempts: 3, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 500 });
 
-module.exports = { quotaProblem, enqueueCrawl };
+// Page count is bounded by max_pages (at most 500 rows).
+const loadPages = async (crawlId) => (await pool.query('SELECT url,status_code,response_time_ms,page_title,checks FROM crawl_pages WHERE crawl_id=$1 ORDER BY id', [crawlId])).rows;
+
+module.exports = { quotaProblem, enqueueCrawl, loadPages };

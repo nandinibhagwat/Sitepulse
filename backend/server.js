@@ -8,9 +8,10 @@ const { AsyncLocalStorage } = require('async_hooks');
 const crypto = require('crypto');
 const pool = require('./db');
 const { crawlQueue, connection } = require('./queue');
-const { validateRequest, validateSchedule, isPublicAddress } = require('./validation');
-const { quotaProblem, enqueueCrawl } = require('./crawls');
+const { validateRequest, validateSchedule, validateWebhook, isPublicAddress } = require('./validation');
+const { quotaProblem, enqueueCrawl, loadPages } = require('./crawls');
 const { listSchedules, createSchedule, deleteSchedule, startIfDue } = require('./schedules');
+const { getWebhook, setWebhook, sendTest } = require('./alerts');
 const { signToken, hashPassword, verifyPassword, requireAuth } = require('./auth');
 const { buildReport } = require('./report');
 const { compareCrawls } = require('./compare');
@@ -190,9 +191,6 @@ app.get('/api/v1/crawls/:id/pages', async (req, res, next) => {
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
 });
 
-// Page count is bounded by max_pages (at most 500 rows).
-const loadPages = async (crawlId) => (await pool.query('SELECT url,status_code,response_time_ms,page_title,checks FROM crawl_pages WHERE crawl_id=$1 ORDER BY id', [crawlId])).rows;
-
 // Loads an owned, completed crawl for the report endpoints, or answers the request with the reason it cannot.
 async function completedCrawl(req, res, id) {
     const { rows } = await pool.query('SELECT * FROM crawls WHERE id=$1 AND user_id=$2', [id, req.user.sub]);
@@ -208,7 +206,8 @@ app.get('/api/v1/crawls/:id/report', async (req, res, next) => {
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
 });
 
-// Compares a crawl with ?with=<id>, or with the last earlier crawl of the same start URL.
+// Compares a crawl with ?with=<id>, or with the last earlier crawl of the same start URL. A scheduled
+// crawl prefers the one before it in its schedule, so that the report matches the alert.
 app.get('/api/v1/crawls/:id/compare', async (req, res, next) => {
     try {
         const crawl = await completedCrawl(req, res, req.params.id);
@@ -221,7 +220,7 @@ app.get('/api/v1/crawls/:id/compare', async (req, res, next) => {
         } else {
             // Crawls without a site audit predate the checks, so there is nothing to compare.
             const { rows } = await pool.query(`SELECT * FROM crawls WHERE user_id=$1 AND url=$2 AND status='completed' AND site_audit IS NOT NULL
-                AND created_at < $3 ORDER BY created_at DESC LIMIT 1`, [req.user.sub, crawl.url, crawl.created_at]);
+                AND created_at < $3 ORDER BY COALESCE(schedule_id=$4,false) DESC, created_at DESC LIMIT 1`, [req.user.sub, crawl.url, crawl.created_at, crawl.schedule_id]);
             if (!rows.length) return res.json({ data: null });
             [previous] = rows;
         }
@@ -298,6 +297,33 @@ app.delete('/api/v1/schedules/:id', async (req, res, next) => {
         if (!await deleteSchedule(req.user.sub, req.params.id)) return error(res, 404, 'NOT_FOUND', 'schedule was not found');
         res.sendStatus(204);
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'schedule id is invalid'); next(err); }
+});
+
+app.get('/api/v1/alert-webhook', async (req, res, next) => {
+    try { res.json({ data: await getWebhook(req.user.sub) }); } catch (err) { next(err); }
+});
+
+// Sends a test message and saves the address only if the receiver accepts it.
+app.put('/api/v1/alert-webhook', async (req, res, next) => {
+    try {
+        const validated = validateWebhook(req.body);
+        if (validated.error) return error(res, 400, 'INVALID_REQUEST', validated.error);
+        // Without a limit, the test message could be used to flood another site.
+        if (!await allowAttempt(connection, `webhook:${req.user.sub}`)) return error(res, 429, 'WEBHOOK_RATE_LIMIT', 'Too many attempts; try again later');
+        try { await ensurePublicHost(new URL(validated.value).hostname); }
+        catch (err) { return error(res, 400, 'UNSAFE_DESTINATION', err.message); }
+        const problem = await sendTest(validated.value);
+        if (problem) return error(res, 400, 'WEBHOOK_REJECTED', `The test message was not accepted: ${problem}`);
+        await setWebhook(req.user.sub, validated.value);
+        res.json({ data: await getWebhook(req.user.sub) });
+    } catch (err) { next(err); }
+});
+
+app.delete('/api/v1/alert-webhook', async (req, res, next) => {
+    try {
+        await setWebhook(req.user.sub, null);
+        res.sendStatus(204);
+    } catch (err) { next(err); }
 });
 
 app.use((err, _req, res, _next) => { console.error(err); error(res, 500, 'INTERNAL_ERROR', 'An unexpected server error occurred'); });

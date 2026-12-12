@@ -43,7 +43,7 @@ paths:
     get:
       summary: List the authenticated user's recent crawls
       responses:
-        '200': { description: Crawl records }
+        '200': { description: 'Crawl records, newest first. `new_problems` counts the problems that the scheduled crawl before it did not have' }
   /api/v1/crawls/{id}:
     get:
       summary: Read an owned crawl
@@ -84,7 +84,7 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - name: with
           in: query
-          description: Crawl to compare with. Defaults to the last earlier completed crawl of the same start URL.
+          description: Crawl to compare with. Defaults to the last earlier completed crawl of the same start URL. A scheduled crawl is compared with the one before it in its schedule if there is one.
           schema: { type: string, format: uuid }
       responses:
         '200':
@@ -162,8 +162,88 @@ paths:
       responses:
         '204': { description: Schedule removed }
         '404': { description: Schedule not found }
+  /api/v1/alert-webhook:
+    get:
+      summary: Show where the authenticated user's alerts are sent
+      responses:
+        '200':
+          description: The receiver, or null when alerts are off
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    oneOf:
+                      - { $ref: '#/components/schemas/AlertWebhook' }
+                      - { type: 'null' }
+    put:
+      summary: Send a test message and, if it is accepted, send alerts there from now on
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri, description: An https address. Slack and Discord webhooks get their own message formats }
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/AlertWebhook' }
+        '400': { description: 'Invalid or unsafe address, or the receiver did not accept the test message' }
+        '429': { description: Too many attempts }
+    delete:
+      summary: Turn alerts off and cancel the ones that are waiting
+      responses:
+        '204': { description: Alerts are off }
+webhooks:
+  alert:
+    post:
+      security: []
+      summary: Sent to receivers other than Slack and Discord. Any 2xx answer accepts it
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Alert' }
+      responses:
+        '200': { description: Accepted }
 components:
   schemas:
+    AlertWebhook:
+      type: object
+      properties:
+        host: { type: string, examples: [hooks.slack.com], description: The rest of the address is a secret and is not returned }
+        lastError: { type: [string, 'null'], description: Why the newest alert has not been delivered }
+    Alert:
+      type: object
+      required: [event, text]
+      properties:
+        event: { type: string, enum: [new_problems, scan_failed, test] }
+        text: { type: string, description: The alert as plain text }
+        scanId: { type: string, format: uuid, description: The same alert can arrive twice; use this to recognise it }
+        url: { type: string, description: Start address of the scan }
+        reportUrl: { type: [string, 'null'] }
+        previousScore: { type: [integer, 'null'], description: Only for new_problems }
+        score: { type: [integer, 'null'], description: Only for new_problems }
+        problemCount: { type: integer, description: Only for new_problems }
+        problems:
+          description: Only for new_problems; at most 50
+          type: array
+          items:
+            type: object
+            properties:
+              check: { type: string }
+              label: { type: string }
+              status: { type: string, enum: [warning, fail] }
+              url: { type: string }
+              message: { type: string }
     Schedule:
       type: object
       properties:
@@ -195,6 +275,7 @@ components:
         message: { type: string }
         previousStatus: { type: string, enum: [warning, fail], description: Only for worsened and improved }
         onNewPage: { type: boolean, description: Only for newIssues; the earlier crawl did not reach this page }
+        passedBefore: { type: boolean, description: 'Only for newIssues; false when the earlier crawl did not run this check here, so the issue may be older' }
     Comparison:
       type: object
       properties:

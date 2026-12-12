@@ -66,7 +66,9 @@ progress { width: 100%; accent-color: var(--accent); }
 .history ul, .schedules ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; }
 .schedules ul { gap: 1rem; }
 .schedules li { display: grid; justify-items: start; gap: 0.15rem; }
-.schedules button { padding: 0; font-size: 0.875rem; }
+.schedules button, .alerts button.link { padding: 0; font-size: 0.875rem; }
+.alerts form { display: grid; gap: 0.75rem; }
+.alerts button { justify-self: start; }
 .history button { width: 100%; display: grid; justify-items: start; gap: 0.15rem; text-align: left; background: none; border-color: transparent; color: var(--text); padding: 0.5rem; }
 .history button:hover { background: var(--bg); }
 .history button[aria-current='true'] { background: var(--bg); border-color: var(--border); }
@@ -101,7 +103,7 @@ th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem 0.5rem 0
 }
 
 @media print {
-  .topbar button, .scan-form, .history, .schedules, .actions, .check { display: none; }
+  .topbar button, .scan-form, .history, .schedules, .alerts, .actions, .check { display: none; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .card { break-inside: avoid-page; }
 }

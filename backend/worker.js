@@ -5,6 +5,7 @@ const path = require('path');
 const pool = require('./db');
 const { connection } = require('./queue');
 const { runDueSchedules } = require('./schedules');
+const { checkFinishedScans, sendDueAlerts } = require('./alerts');
 const workerMetrics = require('./workerMetrics');
 const { createMetricsServer } = require('./metricsServer');
 
@@ -146,6 +147,14 @@ async function purgeExpiredCrawls() {
             WHERE newer.schedule_id=c.schedule_id AND newer.status='completed' AND newer.created_at > c.created_at) < 2)`, [retentionDays]);
     if (result.rowCount) console.log(`Purged ${result.rowCount} expired crawls`);
 }
+
+// Each task returns how many items it handled. Workers can run them at the same time.
+const MINUTE_TASKS = {
+    'Starting scheduled crawls': runDueSchedules,
+    'Creating alerts': checkFinishedScans,
+    'Sending alerts': sendDueAlerts,
+};
+
 function startWorker() {
     let metricsServer;
     if (process.env.WORKER_METRICS_ENABLED !== 'false') {
@@ -157,15 +166,17 @@ function startWorker() {
     });
     purgeExpiredCrawls().catch((err) => console.error('Initial retention cleanup failed:', err.message));
     const retentionTimer = setInterval(() => purgeExpiredCrawls().catch((err) => console.error('Retention cleanup failed:', err.message)), 24 * 60 * 60 * 1000);
-    let scheduleTimer;
-    const startScheduled = async () => {
-        try {
-            const started = await runDueSchedules();
-            if (started) console.log(`Started ${started} scheduled crawls`);
-        } catch (err) { console.error('Scheduled crawls could not be started:', err.message); }
-        scheduleTimer = setTimeout(startScheduled, 60 * 1000);
+    let minuteTimer;
+    const everyMinute = async () => {
+        for (const [name, task] of Object.entries(MINUTE_TASKS)) {
+            try {
+                const count = await task();
+                if (count) console.log(`${name}: ${count}`);
+            } catch (err) { console.error(`${name} failed:`, err.message); }
+        }
+        minuteTimer = setTimeout(everyMinute, 60 * 1000);
     };
-    startScheduled();
+    everyMinute();
     worker.on('completed', (job) => console.log(`Crawl ${job.data.crawlId} completed`));
     worker.on('failed', (job, err) => {
         console.error(`Crawl ${job?.data.crawlId} failed:`, err.message);
@@ -173,7 +184,7 @@ function startWorker() {
     });
     async function shutdown() {
         clearInterval(retentionTimer);
-        clearTimeout(scheduleTimer);
+        clearTimeout(minuteTimer);
         if (metricsServer) await new Promise((resolve) => metricsServer.close(resolve));
         await worker.close();
         await connection.quit();
