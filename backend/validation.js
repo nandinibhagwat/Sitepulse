@@ -11,6 +11,13 @@ function validateRequest(body = {}) {
     return { value: { url: parsed.toString(), normalizedHost: parsed.host.toLowerCase(), maxPages, maxDepth } };
 }
 
+function validateSchedule(body = {}) {
+    const request = validateRequest(body);
+    if (request.error) return request;
+    if (![1, 7, 30].includes(body.everyDays)) return { error: 'everyDays must be 1, 7 or 30' };
+    return { value: { ...request.value, everyDays: body.everyDays } };
+}
+
 function isPublicAddress(address) {
     if (net.isIP(address) === 4) {
         const [a, b] = address.split('.').map(Number);
@@ -20,4 +27,4 @@ function isPublicAddress(address) {
     return net.isIP(address) === 6 && ip !== '::' && ip !== '::1' && !ip.startsWith('fc') && !ip.startsWith('fd') && !ip.startsWith('fe80:') && !ip.startsWith('ff') && !(ip.startsWith('::ffff:') && !isPublicAddress(ip.slice(7)));
 }
 
-module.exports = { validateRequest, isPublicAddress };
+module.exports = { validateRequest, validateSchedule, isPublicAddress };

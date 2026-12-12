@@ -6,7 +6,7 @@ Small technical faults pile up on a website without anyone noticing: a link brea
 
 SitePulse crawls a website and tells you what is wrong with it: broken links, missing metadata, insecure resources, slow pages and indexing problems. Every finding names the affected URL and how to fix it, and the score can be re-derived from the checks behind it.
 
-![Audit report with score, issue counts, changes since the last scan and recommended actions](docs/images/audit-report.png)
+![Audit report with score, issue counts, changes since the last scan and recommended actions, next to a weekly scheduled scan](docs/images/audit-report.png)
 
 ## Features
 
@@ -15,6 +15,7 @@ SitePulse crawls a website and tells you what is wrong with it: broken links, mi
 - **Explainable score**: the report shows the points each check earned.
 - **Scan comparison**: each report shows what changed since the last scan of the same site: new, worse, partly fixed and resolved issues.
 - **Queued scans**: the API accepts a scan and returns at once; a separate worker runs it, with live progress, cancellation and retries.
+- **Scheduled scans** every day, every week or every 30 days. Each report shows what changed since the scan before it.
 - **Scan history** for each account, with reports, CSV export and automatic retention cleanup.
 - **SSRF protection**: every address, including each redirect hop, must be public before it is requested.
 - **Monitoring**: Prometheus metrics and a provisioned Grafana dashboard.
@@ -169,7 +170,7 @@ npm test
 ```
 
 - **Crawler** (`tests/`): every SEO check, URL normalization and scope, SSRF cases, and whole crawls against a local HTTP server covering broken links, dropped connections, redirects, `robots.txt`, limits and timeouts.
-- **API** (`backend/test/`): authentication, validation, metrics, scoring, scan comparison and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention and the full path from worker to report.
+- **API** (`backend/test/`): authentication, validation, metrics, scoring, scan comparison and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention, scheduled scans and the full path from worker to report.
 
 GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashboard's lint and build. It also fails on known high-severity vulnerabilities in production packages.
 
@@ -181,7 +182,7 @@ GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashbo
 
 - The crawler connects only to public addresses and checks every redirect before following it.
 - Passwords are hashed, access tokens last one hour, and every query is limited to the signed-in account.
-- Accounts have daily, concurrent, page and depth limits, and sign-in attempts are limited across all API processes.
+- Accounts have daily, concurrent, page, depth and schedule limits, and sign-in attempts are limited across all API processes.
 - CSV cells are escaped so that page text cannot run as a spreadsheet formula.
 
 See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change.
@@ -205,7 +206,7 @@ See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRI
 
 ## Possible next steps
 
-- Scheduled scans and alerts on regressions
+- Alerts when a scheduled scan finds new problems
 - Rendering JavaScript pages
 
 ## License

@@ -31,6 +31,9 @@ export const getCrawl = async (id) => (await json(`/api/v1/crawls/${id}`)).data;
 export const getReport = async (id) => (await json(`/api/v1/crawls/${id}/report`)).data;
 export const getComparison = async (id) => (await json(`/api/v1/crawls/${id}/compare`)).data;
 export const startCrawl = async (options) => (await post('/api/v1/crawls', options)).data;
+export const listSchedules = async () => (await json('/api/v1/schedules')).data;
+export const createSchedule = async (options) => (await post('/api/v1/schedules', options)).data;
+export const removeSchedule = (id) => send(`/api/v1/schedules/${id}`, { method: 'DELETE' });
 export const cancelCrawl = (id) => post(`/api/v1/crawls/${id}/cancel`);
 
 export async function downloadCsv(id) {

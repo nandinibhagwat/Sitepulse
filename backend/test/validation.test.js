@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validateRequest, isPublicAddress } = require('../validation');
+const { validateRequest, validateSchedule, isPublicAddress } = require('../validation');
 
 test('accepts and normalizes valid HTTP URLs with defaults', () => {
     const result = validateRequest({ url: 'https://Example.com/path' });
@@ -30,4 +30,11 @@ test('public address filter blocks private, local, link-local, and mapped privat
         assert.equal(isPublicAddress(address), false, address);
     }
     assert.equal(isPublicAddress('93.184.216.34'), true);
+});
+
+test('a schedule needs a valid crawl and a supported interval', () => {
+    const url = 'https://example.com/';
+    for (const everyDays of [1, 7, 30]) assert.equal(validateSchedule({ url, everyDays }).value.everyDays, everyDays);
+    for (const everyDays of [undefined, 0, 2, 7.5, '7', [7]]) assert.ok(validateSchedule({ url, everyDays }).error, String(everyDays));
+    assert.ok(validateSchedule({ url: 'ftp://example.com', everyDays: 7 }).error);
 });

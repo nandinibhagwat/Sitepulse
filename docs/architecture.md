@@ -19,6 +19,7 @@ The API owns request validation, identity, quota enforcement, crawl records, and
 - **Crawler protocol.** The crawler writes one JSON object per line: a `page` record for each page, then one `site` record with the checks that need the whole crawl. Logs go to stderr.
 - **Evidence is stored, scores are not.** Check results live in `crawl_pages.checks` and `crawls.site_audit` (JSONB). `backend/report.js` computes the score on request, so changing a weight re-scores old crawls without a migration.
 - **Failure handling.** A page that times out, drops the connection or returns an error is recorded as a finding. A crawl fails, and is retried, only when the site never answers. A crawl that reaches the ten-minute limit completes with the pages it has, and the report says it is partial.
+- **Scheduled crawls.** Every worker looks for due schedules once a minute. One SQL statement moves the schedule to its next time and creates the crawl, so two workers cannot start the same run. Runs missed while no worker was up are skipped, except the latest. A quota delays a scheduled crawl but does not cancel it, and the dashboard shows the reason.
 - **URL identity.** Fragments, default ports, tracking parameters and trailing slashes are ignored when deciding whether a page was already visited. The URL is requested as it was first linked.
 - **Crawl scope.** Links must share the start page's scheme, host and port. If the start page redirects to HTTPS or to or from `www`, the final origin is used.
 - **SSRF defence.** `PublicOnlyResolver` validates DNS answers at connection time, which also covers DNS rebinding. aiohttp does not call a resolver for IP literals, so redirects are followed by hand and each hop is checked before it is requested.
@@ -29,6 +30,6 @@ The API owns request validation, identity, quota enforcement, crawl records, and
 - Redis persistence is enabled with append-only files in Compose. PostgreSQL and Redis use named volumes.
 - API readiness checks PostgreSQL and Redis. Liveness checks only the process.
 - Database migrations are ordered SQL files in `backend/migrations` and are recorded in `schema_migrations`.
-- Crawl history and its page rows are removed according to the account's retention setting.
+- Crawl history and its page rows are removed according to the account's retention setting. The two latest completed crawls of a schedule are kept, so there is always an earlier one to compare with.
 - The standalone Python CLI remains available for local diagnostics and uses the legacy MySQL/report path. The HTTP product path uses PostgreSQL.
 - Metrics are exposed at `/metrics`; request logs are JSON and include request and trace IDs. The current trace ID propagation supports correlation but does not yet export OpenTelemetry spans to a collector.
