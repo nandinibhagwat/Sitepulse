@@ -8,7 +8,9 @@ const { AsyncLocalStorage } = require('async_hooks');
 const crypto = require('crypto');
 const pool = require('./db');
 const { crawlQueue, connection } = require('./queue');
-const { validateRequest, isPublicAddress } = require('./validation');
+const { validateRequest, validateSchedule, isPublicAddress } = require('./validation');
+const { quotaProblem, enqueueCrawl } = require('./crawls');
+const { listSchedules, createSchedule, deleteSchedule, startIfDue } = require('./schedules');
 const { signToken, hashPassword, verifyPassword, requireAuth } = require('./auth');
 const { buildReport } = require('./report');
 const { compareCrawls } = require('./compare');
@@ -142,19 +144,12 @@ app.post('/api/v1/crawls', async (req, res, next) => {
         try { await ensurePublicHost(new URL(validated.value.url).hostname); }
         catch (err) { return error(res, 400, 'UNSAFE_DESTINATION', err.message); }
         const { url, normalizedHost, maxPages, maxDepth } = validated.value;
-        const quota = await pool.query(`SELECT u.daily_crawl_limit,u.max_concurrent_crawls,u.max_pages_per_crawl,u.max_depth,
-            (SELECT count(*)::int FROM crawls c WHERE c.user_id=u.id AND c.created_at >= date_trunc('day',now())) AS today_count,
-            (SELECT count(*)::int FROM crawls c WHERE c.user_id=u.id AND c.status IN ('queued','running')) AS active_count
-            FROM users u WHERE u.id=$1`, [req.user.sub]);
-        if (!quota.rows.length) return error(res, 401, 'UNAUTHENTICATED', 'Account no longer exists');
-        const limits = quota.rows[0];
-        if (limits.today_count >= limits.daily_crawl_limit) return error(res, 429, 'DAILY_QUOTA', 'Daily crawl quota exceeded');
-        if (limits.active_count >= limits.max_concurrent_crawls) return error(res, 429, 'CONCURRENCY_LIMIT', 'Too many active crawls');
-        if (maxPages > limits.max_pages_per_crawl || maxDepth > limits.max_depth) return error(res, 400, 'PLAN_LIMIT', 'Requested crawl exceeds account limits');
+        const problem = await quotaProblem(req.user.sub, validated.value);
+        if (problem) return error(res, problem.status, problem.code, problem.message);
         const id = randomUUID();
         const result = await pool.query(`INSERT INTO crawls (id,user_id,url,normalized_host,status,max_pages,max_depth)
             VALUES ($1,$2,$3,$4,'queued',$5,$6) RETURNING *`, [id, req.user.sub, url, normalizedHost, maxPages, maxDepth]);
-        try { await crawlQueue.add('crawl', { crawlId: id, url, maxPages, maxDepth }, { jobId: id, attempts: 3, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 500 }); }
+        try { await enqueueCrawl(result.rows[0]); }
         catch (queueError) {
             await pool.query("UPDATE crawls SET status='failed', error=$2, completed_at=now() WHERE id=$1", [id, 'Queue unavailable: ' + queueError.message]);
             throw queueError;
@@ -267,6 +262,42 @@ app.post('/api/v1/crawls/:id/cancel', async (req, res, next) => {
         if (job) { if (!(await job.isActive())) await job.remove(); }
         res.json({ data: result.rows[0] });
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+app.get('/api/v1/schedules', async (req, res, next) => {
+    try { res.json({ data: await listSchedules(req.user.sub) }); } catch (err) { next(err); }
+});
+
+// Saves a repeating scan and starts the first one now. If a quota holds it back, a worker starts it later.
+app.post('/api/v1/schedules', async (req, res, next) => {
+    try {
+        const validated = validateSchedule(req.body);
+        if (validated.error) return error(res, 400, 'INVALID_REQUEST', validated.error);
+        try { await ensurePublicHost(new URL(validated.value.url).hostname); }
+        catch (err) { return error(res, 400, 'UNSAFE_DESTINATION', err.message); }
+        const problem = await quotaProblem(req.user.sub, validated.value);
+        if (problem && problem.status !== 429) return error(res, problem.status, problem.code, problem.message);
+        const id = await createSchedule(req.user.sub, validated.value);
+        if (!id) return error(res, 429, 'SCHEDULE_LIMIT', 'Remove a scheduled scan before adding another');
+        const crawl = await startIfDue(id);
+        if (crawl) {
+            // A worker adds the crawl to the queue within a minute if this fails.
+            await enqueueCrawl(crawl).catch((err) => console.error('Could not queue a scheduled crawl:', err.message));
+            apiMetrics.crawlsSubmitted.inc();
+        }
+        const schedule = (await listSchedules(req.user.sub)).find((item) => item.id === id);
+        res.status(201).json({ data: { schedule, crawl } });
+    } catch (err) {
+        if (err.code === '23505') return error(res, 409, 'SCHEDULE_EXISTS', 'This URL already has a scheduled scan');
+        next(err);
+    }
+});
+
+app.delete('/api/v1/schedules/:id', async (req, res, next) => {
+    try {
+        if (!await deleteSchedule(req.user.sub, req.params.id)) return error(res, 404, 'NOT_FOUND', 'schedule was not found');
+        res.sendStatus(204);
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'schedule id is invalid'); next(err); }
 });
 
 app.use((err, _req, res, _next) => { console.error(err); error(res, 500, 'INTERNAL_ERROR', 'An unexpected server error occurred'); });

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
+import { FREQUENCIES } from '../frequencies';
 import AuditReport from './AuditReport';
 import AuthForm from './AuthForm';
 import CrawlHistory from './CrawlHistory';
+import ScheduleList from './ScheduleList';
 
 const POLL_MS = 1500;
 const isFinished = (crawl) => ['completed', 'failed', 'cancelled'].includes(crawl.status);
@@ -11,17 +13,20 @@ export default function CrawlerDashboard() {
     const [token, setToken] = useState(api.getToken);
     const [notice, setNotice] = useState('');
     const [crawls, setCrawls] = useState([]);
+    const [schedules, setSchedules] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
     const [crawl, setCrawl] = useState(null);
     const [report, setReport] = useState(null);
     const [comparison, setComparison] = useState(null);
     const [options, setOptions] = useState({ url: '', maxPages: 50, maxDepth: 3 });
+    const [everyDays, setEveryDays] = useState(0);
     const [submitting, setSubmitting] = useState(false);
 
     const signOut = useCallback((message = '') => {
         api.clearToken();
         setToken('');
         setCrawls([]);
+        setSchedules([]);
         setSelectedId(null);
         setCrawl(null);
         setReport(null);
@@ -34,7 +39,10 @@ export default function CrawlerDashboard() {
         else setNotice(error.message);
     }, [signOut]);
 
-    const refreshHistory = useCallback(() => api.listCrawls().then(setCrawls).catch(handleError), [handleError]);
+    const refreshHistory = useCallback(() => Promise.all([
+        api.listCrawls().then(setCrawls),
+        api.listSchedules().then(setSchedules),
+    ]).catch(handleError), [handleError]);
 
     useEffect(() => { if (token) refreshHistory(); }, [token, refreshHistory]);
 
@@ -75,11 +83,17 @@ export default function CrawlerDashboard() {
         setSubmitting(true);
         setNotice('');
         try {
-            const created = await api.startCrawl(options);
-            select(created.id);
+            const created = everyDays ? (await api.createSchedule({ ...options, everyDays })).crawl : await api.startCrawl(options);
+            if (created) select(created.id);
+            setEveryDays(0);
             refreshHistory();
         } catch (error) { handleError(error); }
         finally { setSubmitting(false); }
+    };
+
+    const removeSchedule = async (id) => {
+        setNotice('');
+        try { await api.removeSchedule(id); refreshHistory(); } catch (error) { handleError(error); }
     };
 
     const setNumber = (name) => (event) => setOptions({ ...options, [name]: event.target.valueAsNumber });
@@ -102,10 +116,19 @@ export default function CrawlerDashboard() {
                     <label>Max depth
                         <input type="number" min="0" max="10" value={Number.isNaN(options.maxDepth) ? '' : options.maxDepth} onChange={setNumber('maxDepth')} required />
                     </label>
+                    <label>Repeat
+                        <select value={everyDays} onChange={(event) => setEveryDays(Number(event.target.value))}>
+                            <option value={0}>Never</option>
+                            {Object.entries(FREQUENCIES).map(([days, name]) => <option key={days} value={days}>{name}</option>)}
+                        </select>
+                    </label>
                     <button type="submit" disabled={submitting}>Start audit</button>
                 </form>
                 <div className="layout">
-                    <CrawlHistory crawls={crawls} selectedId={selectedId} onSelect={select} />
+                    <div className="content">
+                        {schedules.length > 0 && <ScheduleList schedules={schedules} onRemove={removeSchedule} />}
+                        <CrawlHistory crawls={crawls} selectedId={selectedId} onSelect={select} />
+                    </div>
                     <div className="content">
                         {crawl && !isFinished(crawl) && <section className="card" role="status">
                             <div className="report-head">

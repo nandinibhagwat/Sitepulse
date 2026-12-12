@@ -11,4 +11,4 @@ Set `VITE_API_URL` when the API is not at `http://localhost:5000`.
 
 - `src/api.js`: API client and session token
 - `src/components/CrawlerDashboard.jsx`: page state and crawl polling
-- `src/components/AuditReport.jsx`, `CrawlHistory.jsx`, `AuthForm.jsx`: views
+- `src/components/AuditReport.jsx`, `CrawlHistory.jsx`, `ScheduleList.jsx`, `AuthForm.jsx`: views

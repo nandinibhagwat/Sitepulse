@@ -112,8 +112,70 @@ paths:
       responses:
         '200': { description: Crawl cancelled }
         '409': { description: Crawl is already terminal }
+  /api/v1/schedules:
+    get:
+      summary: List the authenticated user's scheduled crawls
+      responses:
+        '200':
+          description: Schedules, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Schedule' } }
+    post:
+      summary: Repeat a crawl, starting now
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, everyDays]
+              properties:
+                url: { type: string, format: uri }
+                maxPages: { type: integer, minimum: 1, maximum: 500, default: 50 }
+                maxDepth: { type: integer, minimum: 0, maximum: 10, default: 3 }
+                everyDays: { type: integer, enum: [1, 7, 30] }
+      responses:
+        '201':
+          description: The schedule and its first crawl, or a null crawl when a quota holds it back for now
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      schedule: { $ref: '#/components/schemas/Schedule' }
+                      crawl: { type: [object, 'null'] }
+        '400': { description: 'Invalid request, unsafe destination, or over the page or depth limit of the account' }
+        '409': { description: This URL already has a schedule }
+        '429': { description: The account has no room for another schedule }
+  /api/v1/schedules/{id}:
+    delete:
+      summary: Remove an owned schedule and keep its past crawls
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Schedule removed }
+        '404': { description: Schedule not found }
 components:
   schemas:
+    Schedule:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        url: { type: string }
+        normalized_host: { type: string }
+        max_pages: { type: integer }
+        max_depth: { type: integer }
+        every_days: { type: integer, enum: [1, 7, 30] }
+        next_run_at: { type: string, format: date-time }
+        waiting_reason: { type: [string, 'null'], description: Why a due crawl has not started yet }
+        created_at: { type: string, format: date-time }
     CheckResult:
       type: object
       required: [check, status, message, url, recommendation]

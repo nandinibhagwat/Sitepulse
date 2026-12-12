@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const pool = require('./db');
 const { connection } = require('./queue');
+const { runDueSchedules } = require('./schedules');
 const workerMetrics = require('./workerMetrics');
 const { createMetricsServer } = require('./metricsServer');
 
@@ -128,8 +129,12 @@ async function processCrawl(job) {
 
 const retentionDays = Math.max(1, Number(process.env.RETENTION_DAYS || 90));
 async function purgeExpiredCrawls() {
+    // The two latest completed scans of a schedule are kept, so its newest report always has
+    // an earlier scan to compare with, even when the interval is longer than the retention.
     const result = await pool.query(`DELETE FROM crawls c WHERE c.status IN ('completed','failed','cancelled')
-        AND c.created_at < now() - (COALESCE((SELECT u.retention_days FROM users u WHERE u.id=c.user_id), $1)::int * interval '1 day')`, [retentionDays]);
+        AND c.created_at < now() - (COALESCE((SELECT u.retention_days FROM users u WHERE u.id=c.user_id), $1)::int * interval '1 day')
+        AND NOT (c.schedule_id IS NOT NULL AND c.status='completed' AND (SELECT count(*) FROM crawls newer
+            WHERE newer.schedule_id=c.schedule_id AND newer.status='completed' AND newer.created_at > c.created_at) < 2)`, [retentionDays]);
     if (result.rowCount) console.log(`Purged ${result.rowCount} expired crawls`);
 }
 function startWorker() {
@@ -143,10 +148,20 @@ function startWorker() {
     });
     purgeExpiredCrawls().catch((err) => console.error('Initial retention cleanup failed:', err.message));
     const retentionTimer = setInterval(() => purgeExpiredCrawls().catch((err) => console.error('Retention cleanup failed:', err.message)), 24 * 60 * 60 * 1000);
+    let scheduleTimer;
+    const startScheduled = async () => {
+        try {
+            const started = await runDueSchedules();
+            if (started) console.log(`Started ${started} scheduled crawls`);
+        } catch (err) { console.error('Scheduled crawls could not be started:', err.message); }
+        scheduleTimer = setTimeout(startScheduled, 60 * 1000);
+    };
+    startScheduled();
     worker.on('completed', (job) => console.log(`Crawl ${job.data.crawlId} completed`));
     worker.on('failed', (job, err) => console.error(`Crawl ${job?.data.crawlId} failed:`, err.message));
     async function shutdown() {
         clearInterval(retentionTimer);
+        clearTimeout(scheduleTimer);
         if (metricsServer) await new Promise((resolve) => metricsServer.close(resolve));
         await worker.close();
         await connection.quit();

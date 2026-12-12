@@ -47,7 +47,7 @@ h3 { font-size: 1rem; }
 
 label { display: grid; gap: 0.25rem; font-size: 0.875rem; }
 label.check { display: flex; align-items: center; gap: 0.5rem; }
-input { font: inherit; padding: 0.5rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+input, select { font: inherit; padding: 0.5rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
 input[type='number'] { width: 6.5rem; }
 button { font: inherit; padding: 0.5rem 1rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
 button:disabled { opacity: 0.6; cursor: default; }
@@ -63,7 +63,10 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0.25re
 .content, .report { display: grid; gap: 1rem; min-width: 0; }
 progress { width: 100%; accent-color: var(--accent); }
 
-.history ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; }
+.history ul, .schedules ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; }
+.schedules ul { gap: 1rem; }
+.schedules li { display: grid; justify-items: start; gap: 0.15rem; }
+.schedules button { padding: 0; font-size: 0.875rem; }
 .history button { width: 100%; display: grid; justify-items: start; gap: 0.15rem; text-align: left; background: none; border-color: transparent; color: var(--text); padding: 0.5rem; }
 .history button:hover { background: var(--bg); }
 .history button[aria-current='true'] { background: var(--bg); border-color: var(--border); }
@@ -98,7 +101,7 @@ th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem 0.5rem 0
 }
 
 @media print {
-  .topbar button, .scan-form, .history, .actions, .check { display: none; }
+  .topbar button, .scan-form, .history, .schedules, .actions, .check { display: none; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .card { break-inside: avoid-page; }
 }
