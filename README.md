@@ -1,106 +1,189 @@
 # SitePulse
 
-SitePulse is an asynchronous website auditing crawler. It crawls same-host pages, follows the site's `robots.txt` policy, records HTTP response times, and checks basic SEO metadata and common analytics tags.
+[![CI](https://github.com/nandinibhagwat/Sitepulse/actions/workflows/ci.yml/badge.svg)](https://github.com/nandinibhagwat/Sitepulse/actions/workflows/ci.yml)
+
+SitePulse crawls a website and tells you what is wrong with it: broken links, missing metadata, insecure resources, slow pages and indexing problems. Every finding names the affected URL and how to fix it, and the score can be re-derived from the checks behind it.
+
+![Audit report with score, issue counts and recommended actions](docs/images/audit-report.png)
 
 ## Features
 
-- Concurrent HTTP fetching with a five-request limit and request timeouts
-- Same-host link discovery, page/depth limits, and `robots.txt` checks
-- MySQL persistence for status, latency, page title, H1, description, and analytics detection
-- Command-line CSV report generation and a React dashboard backed by an Express API
+- **Asynchronous crawler** (Python, `aiohttp`): five concurrent workers, request pacing, timeouts, retries with backoff, and page, depth and time limits. One failing page becomes a finding; it does not stop the crawl.
+- **12 technical SEO checks**, each returning pass, warning or critical with an explanation and a recommended fix.
+- **Explainable score**: the report shows the points each check earned.
+- **Queued scans**: the API accepts a scan and returns at once; a separate worker runs it, with live progress, cancellation and retries.
+- **Scan history** for each account, with reports, CSV export and automatic retention cleanup.
+- **SSRF protection**: every address, including each redirect hop, must be public before it is requested.
+- **Monitoring**: Prometheus metrics and a provisioned Grafana dashboard.
 
-## Run the backend stack
+## How it works
 
-Docker Compose starts PostgreSQL, Redis, runs the schema migration, and then starts the API and a separate crawl worker:
-
-```powershell
-docker compose up --build
+```mermaid
+flowchart LR
+    Browser[React dashboard] -->|REST + bearer token| API[Express API]
+    API --> PG[(PostgreSQL)]
+    API -->|job| Redis[(Redis + BullMQ)]
+    Redis --> Worker[Node worker]
+    Worker -->|spawns| Crawler[Python crawler + SEO checks]
+    Crawler -->|JSON Lines| Worker
+    Worker -->|pages, checks, progress| PG
+    Crawler --> Web[Audited website]
 ```
 
-Copy `.env.example` to `.env` and change `POSTGRES_PASSWORD` for local use. PostgreSQL stores crawl jobs and per-crawl page records. Redis/BullMQ queues work, and a separate worker runs the Python crawler. Compose mounts persistent volumes for PostgreSQL and Redis.
+1. The API validates the URL and the account's quota, stores the crawl and queues a job.
+2. A worker starts the Python crawler, which reads `robots.txt` and then follows links on the same site.
+3. Each page is checked as it arrives and streamed to the worker, which commits it to PostgreSQL.
+4. When the crawl ends, site-wide checks (broken links, `robots.txt`, sitemap) are added.
+5. The report endpoint aggregates the stored checks into a score, a breakdown and an ordered list of actions.
 
-## Monitor performance
+More detail, including the trade-offs: [docs/architecture.md](docs/architecture.md).
 
-Docker Compose also starts Prometheus and Grafana. Open Grafana at `http://localhost:3001` (local default `admin` / `sitepulse-local`) to view the provisioned **SitePulse Performance** dashboard. Prometheus is at `http://localhost:9090`; API metrics are available at `http://localhost:5000/metrics`. Change `GRAFANA_ADMIN_PASSWORD` in `.env` before sharing or exposing the monitoring stack. See [`performance/README.md`](performance/README.md) for the metric definitions and repeatable k6/load-test procedure.
+### Checks
 
-## Run a crawl
+| Check | Warning | Critical | Weight |
+| --- | --- | --- | --- |
+| HTTP status | | 4xx, 5xx or no response | 10 |
+| Broken internal links | | Link target returns an error | 8 |
+| HTTPS | | HTTP page, or resources loaded over HTTP | 8 |
+| Page title | Over 60 characters | Missing or empty | 8 |
+| Indexing directives | `noindex` in the page or the `X-Robots-Tag` header | | 6 |
+| Meta description | Missing, or over 160 characters | | 5 |
+| H1 heading | Missing, empty or more than one | | 5 |
+| Canonical URL | Missing, or points to another host | Invalid or conflicting | 4 |
+| Image alt text | Images without an `alt` attribute | | 4 |
+| Response time | Over 3 seconds | | 4 |
+| `robots.txt` | Missing | Blocks the start page | 3 |
+| XML sitemap | Missing or not a sitemap | | 3 |
 
-```powershell
-python sitepulse.py https://books.toscrape.com --pages 50 --depth 3
-```
+A pass earns the full weight, a warning half and a critical issue none, averaged over the pages where the check ran. The score is points earned divided by points possible.
 
-The crawler stays on the starting host and checks its `robots.txt` rules. Run it only against sites you own or are authorized to audit. The standalone CLI still supports MySQL and CSV reports; queued API crawls write job-specific page records to PostgreSQL.
+## Tech stack
 
-## Run the dashboard
+| Part | Technology |
+| --- | --- |
+| Crawler | Python, aiohttp, Beautiful Soup |
+| API and worker | Node.js 22, Express 5, BullMQ |
+| Storage | PostgreSQL 17, Redis 7 |
+| Dashboard | React 19, Vite |
+| Monitoring | Prometheus, Grafana |
+| Delivery | Docker Compose, GitHub Actions, Render blueprint |
 
-For local development without Docker, start PostgreSQL and Redis, configure `DATABASE_URL` and `REDIS_URL`, apply the migration, then run API and worker in separate terminals:
+## Run it
 
-```powershell
-cd backend
-npm install
-npm run migrate
-npm start
-```
+You need Docker with Compose.
 
-In a second backend terminal: `npm run worker`.
+1. Copy `.env.example` to `.env`.
+2. In `.env`, set `POSTGRES_PASSWORD` and a random `JWT_SECRET` of at least 32 characters.
+3. Start the API, worker, databases and monitoring:
 
-In another terminal:
+   ```powershell
+   docker compose up --build
+   ```
 
-```powershell
-cd frontend
-npm install
-npm run dev
-```
+4. In a second terminal, start the dashboard:
 
-The UI expects the API at `http://localhost:5000`.
+   ```powershell
+   cd frontend
+   npm ci
+   npm run dev
+   ```
 
-## Project layout
+5. Open <http://localhost:5173>, create an account and start an audit.
 
-- `crawler/`: async crawler, HTML parsing, and MySQL persistence
-- `sitepulse.py`: command-line entry point
-- `report.py`: report generation from stored crawl results
-- `backend/`: Express API, PostgreSQL migration, Redis/BullMQ queue, and worker
-- `frontend/`: React/Vite dashboard
-- `app/`: separate FastAPI authentication and website API prototype
+Scan only sites you own or are allowed to audit. <https://books.toscrape.com> is a public practice site.
 
-The FastAPI app under `app/` is an inactive prototype and is not part of the supported run path. The dashboard uses the Express API in `backend/`, which launches the Python crawler. The root of this repository is the only authoritative project tree; the old nested duplicate has been removed from version control.
+The crawler connects to sites directly and does not use an HTTP proxy.
 
-## Architecture and demo path
+### Configuration
 
-See [the architecture overview](docs/architecture.md) and [OpenAPI specification](docs/openapi.yaml). For a reviewer demo, start the stack with Compose, register an account in the dashboard, audit a site you are authorized to scan, watch status/progress update, and download the full server-generated CSV.
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string | Set by Compose |
+| `REDIS_URL` | Redis connection string | `redis://localhost:6379` |
+| `JWT_SECRET` | Signs access tokens; at least 32 characters | Required |
+| `CORS_ORIGINS` | Comma-separated dashboard origins | Local Vite origins outside production |
+| `PORT` | API port | `5000` |
+| `WORKER_CONCURRENCY` | Crawls run in parallel by one worker | `2` |
+| `RETENTION_DAYS` | Retention for crawls without an account setting | `90` |
+| `METRICS_TOKEN` | Protects `/metrics`; without it, the endpoint is off in production | None |
+| `VITE_API_URL` | API address used by the dashboard build | `http://localhost:5000` |
 
-## Accounts and operations
+### Without Docker
 
-The API supports registration and login at `/api/v1/auth/register` and `/api/v1/auth/login`. Passwords are stored using salted scrypt hashes; the API returns a one-hour HMAC-signed bearer token. Set a random `JWT_SECRET` of at least 32 characters in `.env`. Crawl APIs require authentication and only return records owned by the signed-in user. Default account limits are 20 crawls per day, 3 active crawls, 500 pages per crawl, depth 10, and 30-day retention. Login attempts are rate-limited per API process. Metrics are exposed in Prometheus text format at `/metrics`; JSON request logs include request and trace IDs.
+Start PostgreSQL and Redis and set `DATABASE_URL`, `REDIS_URL` and `JWT_SECRET`. Install the crawler's packages with `pip install -r requirements.txt`. In `backend`, run `npm ci` and `npm run migrate`, then `npm start` and `npm run worker` in separate terminals.
 
-## Crawl API contract (v1)
+## API
 
-The API persists crawl lifecycle and page results in PostgreSQL; BullMQ/Redis dispatches jobs to the independent worker. Readiness checks PostgreSQL and Redis connectivity. Versioned SQL migrations are tracked in `backend/migrations` and run using `npm run migrate`. Completed, failed, and cancelled crawls are automatically deleted after `RETENTION_DAYS` (default 90); cascading foreign keys remove their page rows. Retention cleanup runs on worker startup and every 24 hours.
+All `/api/v1/crawls` endpoints need an `Authorization: Bearer <token>` header and return only the caller's own crawls. The full contract is in [docs/openapi.yaml](docs/openapi.yaml).
 
-### `POST /api/v1/crawls`
-
-Request JSON:
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/v1/auth/register`, `POST /api/v1/auth/login` | Get a one-hour access token |
+| `POST /api/v1/crawls` | Queue a crawl; returns `202` |
+| `GET /api/v1/crawls` | List recent crawls |
+| `GET /api/v1/crawls/{id}` | Status and progress |
+| `GET /api/v1/crawls/{id}/report` | Audit report; `409` until the crawl completes |
+| `GET /api/v1/crawls/{id}/pages` | Page results, paginated |
+| `GET /api/v1/crawls/{id}/export.csv` | Page results with their issues as CSV |
+| `POST /api/v1/crawls/{id}/cancel` | Cancel a queued or running crawl |
+| `GET /health/live`, `GET /health/ready`, `GET /metrics` | Operations |
 
 ```json
+POST /api/v1/crawls
 { "url": "https://books.toscrape.com", "maxPages": 50, "maxDepth": 3 }
 ```
 
-`maxPages` and `maxDepth` are optional (defaults `50` and `3`; bounds `1–500` and `0–10`). Only absolute HTTP(S) URLs without embedded credentials are accepted. A valid request returns `202 Accepted` with the crawl record in `data` and `Location: /api/v1/crawls/{id}`. The lifecycle status is `queued`, `running`, `completed`, `failed`, or `cancelled`. Failures include a short `error` message.
+Each finding in a report has the same shape:
 
-### Read endpoints
+```json
+{
+  "check": "https",
+  "status": "fail",
+  "message": "The page loads 1 resource(s) over HTTP, for example http://ajax.googleapis.com/ajax/libs/jquery/1.9.1/jquery.min.js",
+  "url": "https://books.toscrape.com/index.html",
+  "recommendation": "Load every script, stylesheet, image and frame over HTTPS."
+}
+```
 
-- `GET /api/v1/crawls?limit=20` lists recent crawl records (limit 1–100).
-- `GET /api/v1/crawls/{id}` returns status, timestamps, limits, host, progress counters, and error details.
-- `GET /api/v1/crawls/{id}/pages?offset=0&limit=50` returns page results (limit 1–100) with pagination metadata.
-- `GET /api/v1/crawls/{id}/export.csv` streams the complete stored result set as CSV.
-- `GET /health/live` checks that the process is responding; `GET /health/ready` checks PostgreSQL and Redis connectivity.
+Errors use `{ "error": { "code": "...", "message": "..." } }`.
 
-Errors use `{ "error": { "code": "...", "message": "..." } }`. A crawl's page results include URL, HTTP status, response time, title, H1 presence, description, and detected analytics. The worker streams page results from the crawler into PostgreSQL while the crawl runs.
+## Tests
 
-## Crawl safety limits
+```powershell
+pip install -r requirements-dev.txt
+pytest
+```
 
-The API accepts only HTTP(S) URLs without URL credentials and checks that DNS resolves only to public addresses. The Python crawler repeats public-address validation when connecting (including redirect destinations), follows at most five redirects, retries selected transient responses at most twice, caps each response at 2 MiB, uses bounded connect/read/total timeouts, caps crawls at ten minutes, and paces requests to the target host. Requests are limited to the starting host and the crawler checks `robots.txt`. These controls reduce SSRF and resource-exhaustion risk, but the current service is not a hardened multi-tenant deployment; keep it behind trusted access until security tests and deployment controls are in place.
+```powershell
+cd backend
+npm test
+```
 
-## Quality checks
+- **Crawler** (`tests/`): every SEO check, URL normalization and scope, SSRF cases, and whole crawls against a local HTTP server covering broken links, dropped connections, redirects, `robots.txt`, limits and timeouts.
+- **API** (`backend/test/`): authentication, validation, metrics, scoring and CSV safety. With `DATABASE_URL` and `REDIS_URL` set, integration tests also cover ownership, cancellation, retries, retention and the full path from worker to report.
 
-Run backend unit/integration tests with `cd backend; npm test` after configuring PostgreSQL (`DATABASE_URL`) and applying migrations. Run Python tests with `python -m unittest discover -s tests -v`; run frontend checks with `cd frontend; npm run lint` and `npm run build`. GitHub Actions runs these checks for pushes and pull requests, with PostgreSQL and Redis services for backend integration tests.
+GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashboard's lint and build.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `crawler/` | `engine.py` (crawl), `seo.py` (checks), `urls.py` (normalization and scope), `parser.py` (links) |
+| `backend/` | API, worker, report builder, SQL migrations |
+| `frontend/` | React dashboard |
+| `monitoring/`, `performance/` | Prometheus and Grafana setup, k6 load test |
+| `sitepulse.py`, `report.py` | Standalone command-line crawl with MySQL storage and a CSV report |
+| `app/` | Unused FastAPI prototype; not part of the running system |
+
+## Limits
+
+- The crawler reads HTML as served and does not run JavaScript, so pages rendered only in the browser look empty.
+- Broken-link checks cover internal links reached within the page and depth limits. The report states how many links were not checked.
+- Recommendations are rule-based, not AI-generated.
+- Login rate limiting is kept in memory per API process.
+
+## Possible next steps
+
+- Scheduled scans and alerts on regressions
+- Comparing two scans of the same site
+- Rendering JavaScript pages
