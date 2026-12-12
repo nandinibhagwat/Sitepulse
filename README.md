@@ -110,6 +110,7 @@ The crawler connects to sites directly and does not use an HTTP proxy.
 | `JWT_SECRET` | Signs access tokens; at least 32 characters | Required |
 | `CORS_ORIGINS` | Comma-separated dashboard origins | Local Vite origins outside production |
 | `PORT` | API port | `5000` |
+| `TRUST_PROXY` | Number of proxies in front of the API. Set it behind a proxy; otherwise all visitors share one sign-in limit | None |
 | `WORKER_CONCURRENCY` | Crawls run in parallel by one worker | `2` |
 | `RETENTION_DAYS` | Retention for crawls without an account setting | `90` |
 | `METRICS_TOKEN` | Protects `/metrics`; without it, the endpoint is off in production | None |
@@ -174,13 +175,13 @@ GitHub Actions runs both suites, with real PostgreSQL and Redis, plus the dashbo
 
 ## Deploy
 
-[`render.yaml`](render.yaml) is a [Render](https://render.com) blueprint for the API, worker, dashboard, PostgreSQL and Redis. Its services use paid plans. Create a blueprint from this repository, then set `CORS_ORIGINS` on the API to the dashboard's address. Render generates `JWT_SECRET` and `METRICS_TOKEN`, and migrations run before each deploy.
+[`render.yaml`](render.yaml) is a [Render](https://render.com) blueprint for the API, worker, dashboard, PostgreSQL and Redis. Its services use paid plans. Create a blueprint from this repository, then set `CORS_ORIGINS` on the API to the dashboard's address and `TRUST_PROXY` to the number of proxies in front of it. Render generates `JWT_SECRET` and `METRICS_TOKEN`, and migrations run before each deploy.
 
 ## Security
 
 - The crawler connects only to public addresses and checks every redirect before following it.
 - Passwords are hashed, access tokens last one hour, and every query is limited to the signed-in account.
-- Accounts have daily, concurrent, page and depth limits, and sign-in attempts are limited.
+- Accounts have daily, concurrent, page and depth limits, and sign-in attempts are limited across all API processes.
 - CSV cells are escaped so that page text cannot run as a spreadsheet formula.
 
 See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change.
@@ -201,7 +202,6 @@ See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRI
 - The crawler reads HTML as served and does not run JavaScript, so pages rendered only in the browser look empty.
 - Broken-link checks cover internal links reached within the page and depth limits. The report states how many links were not checked.
 - Recommendations are rule-based, not AI-generated.
-- Login rate limiting is kept in memory per API process.
 
 ## Possible next steps
 
