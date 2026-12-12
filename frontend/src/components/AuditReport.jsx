@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import ScanComparison from './ScanComparison';
 
 const Stat = ({ value, label, tone = '' }) => (
     <div className={`stat ${tone}`}><strong>{value}</strong><span>{label}</span></div>
@@ -22,7 +23,7 @@ function UrlList({ urls }) {
     );
 }
 
-export default function AuditReport({ report, onDownload }) {
+export default function AuditReport({ report, comparison, onDownload }) {
     const [onlyIssues, setOnlyIssues] = useState(false);
     const { summary } = report;
     const pages = onlyIssues ? report.pages.filter((page) => page.issues.length) : report.pages;
@@ -47,6 +48,8 @@ export default function AuditReport({ report, onDownload }) {
                 {report.coverage && <Coverage coverage={report.coverage} />}
                 {!report.hasChecks && <p className="hint">This scan ran before SEO checks were recorded. Run a new scan to get them.</p>}
             </header>
+
+            {comparison && <ScanComparison comparison={comparison} />}
 
             {report.recommendedActions.length > 0 && <section className="card">
                 <h3>Recommended actions</h3>

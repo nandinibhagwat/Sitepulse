@@ -57,10 +57,12 @@ function recommendedActions(issues) {
     ));
 }
 
+const siteChecksOf = (crawl) => crawl.site_audit?.checks || [];
+const collectResults = (crawl, pages) => [...pages.flatMap((page) => page.checks || []), ...siteChecksOf(crawl)];
+
 function buildReport(crawl, pages) {
-    const audited = pages.filter((page) => page.checks);
-    const siteChecks = crawl.site_audit?.checks || [];
-    const results = [...audited.flatMap((page) => page.checks), ...siteChecks];
+    const siteChecks = siteChecksOf(crawl);
+    const results = collectResults(crawl, pages);
     const issues = results.filter((result) => result.status !== 'pass');
 
     const byCheck = new Map();
@@ -99,4 +101,4 @@ function buildReport(crawl, pages) {
     };
 }
 
-module.exports = { buildReport, CHECKS };
+module.exports = { buildReport, collectResults, CHECKS };

@@ -29,6 +29,7 @@ export const authenticate = async (mode, email, password) => (await post(`/api/v
 export const listCrawls = async () => (await json('/api/v1/crawls?limit=20')).data;
 export const getCrawl = async (id) => (await json(`/api/v1/crawls/${id}`)).data;
 export const getReport = async (id) => (await json(`/api/v1/crawls/${id}/report`)).data;
+export const getComparison = async (id) => (await json(`/api/v1/crawls/${id}/compare`)).data;
 export const startCrawl = async (options) => (await post('/api/v1/crawls', options)).data;
 export const cancelCrawl = (id) => post(`/api/v1/crawls/${id}/cancel`);
 

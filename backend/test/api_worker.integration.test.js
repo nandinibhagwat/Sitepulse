@@ -92,6 +92,25 @@ test('authenticated API export/ownership/cancellation, retries, and retention wo
             assert.equal(report.pages[0].title, 'Ünïcode ✓');
             assert.equal(report.coverage.links_checked, 1);
             assert.deepEqual(report.recommendedActions.map((action) => action.check).sort(), ['broken_links', 'http_status']);
+            // Comparison: nothing earlier, then the earlier scan by default, then an explicit one.
+            const compare = async (id, query = '', as = token) => {
+                const response = await fetch(`${base}/api/v1/crawls/${id}/compare${query}`, { headers: authHeader(as) });
+                return { status: response.status, body: await response.json() };
+            };
+            assert.deepEqual(await compare(partial.id), { status: 200, body: { data: null } });
+            const second = await run('https://partial.test/');
+            const { body: { data: comparison } } = await compare(second.id);
+            assert.equal(comparison.previous.id, partial.id);
+            assert.equal(comparison.scoreChange, 0);
+            assert.equal(comparison.unchanged, 2);
+            assert.deepEqual([comparison.newIssues, comparison.resolved], [[], []]);
+            assert.equal((await compare(second.id, `?with=${partial.id}`)).body.data.previous.id, partial.id);
+            assert.equal((await compare(second.id, `?with=${second.id}`)).status, 400);
+            assert.equal((await compare(second.id, '?with=not-an-id')).status, 400);
+            assert.equal((await compare(second.id, `?with=${pendingId}`)).status, 409);
+            assert.equal((await compare(second.id, '', outsiderToken)).status, 404);
+            assert.equal((await compare(second.id, `?with=${randomUUID()}`)).status, 404);
+
             const unreachable = await run('https://down.test/');
             assert.match(unreachable.outcome, /could not be reached/);
             assert.equal((await pool.query('SELECT status FROM crawls WHERE id=$1', [unreachable.id])).rows[0].status, 'failed');

@@ -11,6 +11,7 @@ const { crawlQueue, connection } = require('./queue');
 const { validateRequest, isPublicAddress } = require('./validation');
 const { signToken, hashPassword, verifyPassword, requireAuth } = require('./auth');
 const { buildReport } = require('./report');
+const { compareCrawls } = require('./compare');
 const { pageExportRow, EXPORT_COLUMNS, csvLine } = require('./csvExport');
 const apiMetrics = require('./apiMetrics');
 
@@ -197,14 +198,43 @@ app.get('/api/v1/crawls/:id/pages', async (req, res, next) => {
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
 });
 
+// Page count is bounded by max_pages (at most 500 rows).
+const loadPages = async (crawlId) => (await pool.query('SELECT url,status_code,response_time_ms,page_title,checks FROM crawl_pages WHERE crawl_id=$1 ORDER BY id', [crawlId])).rows;
+
+// Loads an owned, completed crawl for the report endpoints, or answers the request with the reason it cannot.
+async function completedCrawl(req, res, id) {
+    const { rows } = await pool.query('SELECT * FROM crawls WHERE id=$1 AND user_id=$2', [id, req.user.sub]);
+    if (!rows.length) { error(res, 404, 'NOT_FOUND', 'crawl was not found'); return null; }
+    if (rows[0].status !== 'completed') { error(res, 409, 'REPORT_NOT_READY', `crawl is ${rows[0].status}; a report exists only for completed crawls`); return null; }
+    return rows[0];
+}
+
 app.get('/api/v1/crawls/:id/report', async (req, res, next) => {
     try {
-        const crawl = await pool.query('SELECT * FROM crawls WHERE id=$1 AND user_id=$2', [req.params.id, req.user.sub]);
-        if (!crawl.rows.length) return error(res, 404, 'NOT_FOUND', 'crawl was not found');
-        if (crawl.rows[0].status !== 'completed') return error(res, 409, 'REPORT_NOT_READY', `crawl is ${crawl.rows[0].status}; a report exists only for completed crawls`);
-        // Bounded by max_pages (at most 500 rows).
-        const pages = await pool.query('SELECT url,status_code,response_time_ms,page_title,checks FROM crawl_pages WHERE crawl_id=$1 ORDER BY id', [req.params.id]);
-        res.json({ data: buildReport(crawl.rows[0], pages.rows) });
+        const crawl = await completedCrawl(req, res, req.params.id);
+        if (crawl) res.json({ data: buildReport(crawl, await loadPages(crawl.id)) });
+    } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
+});
+
+// Compares a crawl with ?with=<id>, or with the last earlier crawl of the same start URL.
+app.get('/api/v1/crawls/:id/compare', async (req, res, next) => {
+    try {
+        const crawl = await completedCrawl(req, res, req.params.id);
+        if (!crawl) return;
+        let previous;
+        if (req.query.with) {
+            previous = await completedCrawl(req, res, String(req.query.with));
+            if (!previous) return;
+            if (previous.normalized_host !== crawl.normalized_host || previous.id === crawl.id) return error(res, 400, 'NOT_COMPARABLE', 'Choose another crawl of the same site');
+        } else {
+            // Crawls without a site audit predate the checks, so there is nothing to compare.
+            const { rows } = await pool.query(`SELECT * FROM crawls WHERE user_id=$1 AND url=$2 AND status='completed' AND site_audit IS NOT NULL
+                AND created_at < $3 ORDER BY created_at DESC LIMIT 1`, [req.user.sub, crawl.url, crawl.created_at]);
+            if (!rows.length) return res.json({ data: null });
+            [previous] = rows;
+        }
+        const [previousPages, pages] = await Promise.all([loadPages(previous.id), loadPages(crawl.id)]);
+        res.json({ data: compareCrawls({ crawl: previous, pages: previousPages }, { crawl, pages }) });
     } catch (err) { if (err.code === '22P02') return error(res, 400, 'INVALID_ID', 'crawl id is invalid'); next(err); }
 });
 

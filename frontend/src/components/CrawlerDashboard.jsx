@@ -14,6 +14,7 @@ export default function CrawlerDashboard() {
     const [selectedId, setSelectedId] = useState(null);
     const [crawl, setCrawl] = useState(null);
     const [report, setReport] = useState(null);
+    const [comparison, setComparison] = useState(null);
     const [options, setOptions] = useState({ url: '', maxPages: 50, maxDepth: 3 });
     const [submitting, setSubmitting] = useState(false);
 
@@ -24,6 +25,7 @@ export default function CrawlerDashboard() {
         setSelectedId(null);
         setCrawl(null);
         setReport(null);
+        setComparison(null);
         setNotice(message);
     }, []);
 
@@ -49,8 +51,10 @@ export default function CrawlerDashboard() {
                 if (!isFinished(current)) { timer = setTimeout(poll, POLL_MS); return; }
                 refreshHistory();
                 if (current.status !== 'completed') return;
-                const loaded = await api.getReport(selectedId);
-                if (active) setReport(loaded);
+                const [loaded, changes] = await Promise.all([api.getReport(selectedId), api.getComparison(selectedId)]);
+                if (!active) return;
+                setReport(loaded);
+                setComparison(changes);
             } catch (error) { if (active) handleError(error); }
         };
         poll();
@@ -62,6 +66,7 @@ export default function CrawlerDashboard() {
         setNotice('');
         setCrawl(null);
         setReport(null);
+        setComparison(null);
         setSelectedId(id);
     };
 
@@ -112,7 +117,7 @@ export default function CrawlerDashboard() {
                         </section>}
                         {crawl?.status === 'cancelled' && <section className="card"><h2>Scan cancelled</h2><p>Start a new audit to get a report.</p></section>}
                         {crawl?.status === 'failed' && <section className="card"><h2>Scan failed</h2><p>{crawl.error || 'The scan could not be completed.'}</p></section>}
-                        {report && <AuditReport key={report.crawl.id} report={report} onDownload={() => api.downloadCsv(report.crawl.id).catch(handleError)} />}
+                        {report && <AuditReport key={report.crawl.id} report={report} comparison={comparison} onDownload={() => api.downloadCsv(report.crawl.id).catch(handleError)} />}
                         {!selectedId && <section className="card"><h2>No scan selected</h2><p>Start an audit, or open one from your history.</p></section>}
                     </div>
                 </div>

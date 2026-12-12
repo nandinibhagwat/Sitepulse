@@ -77,6 +77,30 @@ paths:
                   data: { $ref: '#/components/schemas/Report' }
         '404': { description: Crawl not found }
         '409': { description: The crawl has not completed }
+  /api/v1/crawls/{id}/compare:
+    get:
+      summary: Changes since an earlier crawl of the same site
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: with
+          in: query
+          description: Crawl to compare with. Defaults to the last earlier completed crawl of the same start URL.
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The comparison, or null when there is no earlier crawl
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    oneOf:
+                      - { $ref: '#/components/schemas/Comparison' }
+                      - { type: 'null' }
+        '400': { description: The crawls are not of the same site }
+        '404': { description: Crawl not found }
+        '409': { description: One of the crawls has not completed }
   /api/v1/crawls/{id}/export.csv:
     get:
       summary: Download all page results as CSV
@@ -99,6 +123,34 @@ components:
         message: { type: string }
         url: { type: string, description: Affected URL }
         recommendation: { type: [string, 'null'], description: Null when the check passed }
+    ChangedIssue:
+      type: object
+      properties:
+        check: { type: string }
+        label: { type: string }
+        url: { type: string }
+        status: { type: string, enum: [warning, fail] }
+        message: { type: string }
+        previousStatus: { type: string, enum: [warning, fail], description: Only for worsened and improved }
+        onNewPage: { type: boolean, description: Only for newIssues; the earlier crawl did not reach this page }
+    Comparison:
+      type: object
+      properties:
+        previous: { type: object, description: 'Id, date, score and issue counts of the earlier crawl' }
+        current: { type: object }
+        scoreChange: { type: [integer, 'null'] }
+        sameLimits: { type: boolean, description: False when page or depth limits differ }
+        newIssues: { type: array, items: { $ref: '#/components/schemas/ChangedIssue' } }
+        worsened: { type: array, items: { $ref: '#/components/schemas/ChangedIssue' } }
+        improved: { type: array, items: { $ref: '#/components/schemas/ChangedIssue' } }
+        resolved: { type: array, items: { $ref: '#/components/schemas/ChangedIssue' } }
+        notRechecked:
+          description: Earlier issues whose check did not run on that URL this time, so their state is unknown
+          type: array
+          items: { $ref: '#/components/schemas/ChangedIssue' }
+        unchanged: { type: integer }
+        pagesAdded: { type: array, items: { type: string } }
+        pagesRemoved: { type: array, items: { type: string } }
     Report:
       type: object
       properties:
