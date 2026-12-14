@@ -222,7 +222,6 @@ See [SECURITY.md](SECURITY.md) to report a problem, and [CONTRIBUTING.md](CONTRI
 | `frontend/` | React dashboard |
 | `monitoring/`, `performance/` | Prometheus and Grafana setup, k6 load test |
 | `sitepulse.py`, `report.py` | Standalone command-line crawl with MySQL storage and a CSV report |
-| `app/` | Unused FastAPI prototype; not part of the running system |
 
 ## Limits
 
